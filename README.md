@@ -78,7 +78,9 @@ The `--json` flag works on commands that print structured output: `version`, `ge
 The other `key` subcommands accept `--json` only to refuse it: they stop with an error before
 they open a device. These are `rng raw`, `rng feedkernel`, `wink`, `keyboard`, `reset`,
 `change-pin`, `set-pin`, `disable-updates`, `update` and `credential rm`.
-With `--json`, `key sign-file` prints its progress lines to stderr, so stdout holds only the JSON object.
+`key sign-file` prints the button prompt and the "Saving" lines to stderr. Its stdout holds the
+hash line and the signature, or with `--json` only the JSON object (the hash line then goes to
+stderr).
 `key ping` prints one JSON object per line (one line for each ping).
 
 ---
