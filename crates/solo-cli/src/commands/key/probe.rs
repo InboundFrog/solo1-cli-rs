@@ -123,9 +123,10 @@ pub const SIGN_FILE_RP_ID: &str = "solokeys.dev";
 ///   5. Save raw authData bytes to `{filename}.authdata`
 ///   6. Print signature hex to stdout (with `json`: one JSON object, see [`SignFileOutput`])
 ///
-/// The result goes to `out` (stdout in the program). With `json`, `out` holds only
-/// the JSON object, and the hash line, the button prompt and the "Saving" lines go
-/// to `err` (stderr in the program) instead.
+/// The result goes to `out` (stdout in the program): the hash line and the signature
+/// hex, or with `json` only the JSON object. The button prompt and the "Saving" lines
+/// always go to `err` (stderr in the program). With `json` the hash line goes to `err`
+/// too, because the hash is in the object.
 ///
 /// The key does not sign the file hash alone. It signs `authData || SHA-256(file)`
 /// with ECDSA over P-256 and SHA-256 (ES256). To check a signature, a verifier
@@ -154,9 +155,14 @@ pub fn cmd_sign_file(
     let data = std::fs::read(filename)?;
     let file_hash: Vec<u8> = Sha256::digest(&data).to_vec();
 
+    // The hash line is data in text mode. In JSON mode the hash is in the object.
     let hash_line = format!("{}  {}", hex::encode(&file_hash), filename.display());
-    progress(json, out, err, &hash_line)?;
-    progress(json, out, err, "Please press the button on your Solo key")?;
+    if json {
+        writeln!(err, "{hash_line}")?;
+    } else {
+        writeln!(out, "{hash_line}")?;
+    }
+    writeln!(err, "Please press the button on your Solo key")?;
 
     // Build the CTAP2 getAssertion CBOR request map:
     //   0x01: rpId  (must be the same rp that made the credential)
@@ -186,16 +192,6 @@ pub fn with_suffix(path: &Path, suffix: &str) -> std::path::PathBuf {
     let mut p = path.as_os_str().to_owned();
     p.push(suffix);
     std::path::PathBuf::from(p)
-}
-
-/// Write `line` to `out`, or to `err` in JSON mode so that `out` holds only the JSON object.
-fn progress(json: bool, out: &mut impl Write, err: &mut impl Write, line: &str) -> Result<()> {
-    if json {
-        writeln!(err, "{line}")?;
-    } else {
-        writeln!(out, "{line}")?;
-    }
-    Ok(())
 }
 
 /// Build the JSON object for a signed file. Prints nothing.
@@ -240,17 +236,12 @@ fn check_ga_response(
 
     // Save raw signature to {filename}.sig
     let sig_path = with_suffix(filename, ".sig");
-    progress(json, out, err, &format!("Saving signature to {}", sig_path.display()))?;
+    writeln!(err, "Saving signature to {}", sig_path.display())?;
     std::fs::write(&sig_path, &signature)?;
 
     // Save raw authData to {filename}.authdata
     let authdata_path = with_suffix(filename, ".authdata");
-    progress(
-        json,
-        out,
-        err,
-        &format!("Saving authenticator data to {}", authdata_path.display()),
-    )?;
+    writeln!(err, "Saving authenticator data to {}", authdata_path.display())?;
     std::fs::write(&authdata_path, auth_data)?;
 
     // Print hex signature (or the JSON object) to stdout
@@ -476,25 +467,28 @@ mod tests {
         assert_eq!(v["signature"], "aabb");
         assert_eq!(v["file_hash"], hex::encode(Sha256::digest(b"test data\n")));
         assert_eq!(v.as_object().unwrap().len(), 4);
-        assert!(err.contains("Please press the button on your Solo key"), "{err}");
-        assert!(err.contains("Saving signature to "), "{err}");
-        assert!(err.contains("Saving authenticator data to "), "{err}");
+        let hash = hex::encode(Sha256::digest(b"test data\n"));
+        let expected_err = format!(
+            "{hash}  {p}\nPlease press the button on your Solo key\nSaving signature to {p}.sig\nSaving authenticator data to {p}.authdata\n",
+            p = path.display()
+        );
+        assert_eq!(err, expected_err);
     }
 
     #[test]
-    fn test_sign_file_text_output_is_unchanged() {
+    fn test_sign_file_text_stdout_is_hash_and_signature_and_progress_goes_to_stderr() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file.bin");
         std::fs::write(&path, b"test data\n").unwrap();
         let (out, err) = run_sign_file(false, &path);
 
         let hash = hex::encode(Sha256::digest(b"test data\n"));
-        let expected = format!(
-            "{hash}  {p}\nPlease press the button on your Solo key\nSaving signature to {p}.sig\nSaving authenticator data to {p}.authdata\naabb\n",
-            p = path.display()
+        let p = path.display();
+        assert_eq!(out, format!("{hash}  {p}\naabb\n"));
+        let expected_err = format!(
+            "Please press the button on your Solo key\nSaving signature to {p}.sig\nSaving authenticator data to {p}.authdata\n"
         );
-        assert_eq!(out, expected);
-        assert_eq!(err, "");
+        assert_eq!(err, expected_err);
     }
 
     #[test]
