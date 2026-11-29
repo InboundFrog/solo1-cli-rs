@@ -207,6 +207,8 @@ solo program aux bootloader-version
 
 ```sh
 # Generate ECDSA P-256 keypair (PEM)
+# With --json and -o, the private key goes to the file only. The JSON has
+# public_key and private_key_path. With --json and no -o, the JSON has private_key too.
 solo genkey [-o OUTPUT] [--json]
 
 # Sign firmware HEX file, output JSON {firmware, signature, versions}
@@ -218,6 +220,13 @@ solo mergehex -o OUTPUT [--attestation-key FILE] [--attestation-cert FILE] INPUT
 # Monitor serial output
 solo monitor <PORT>
 ```
+
+On Linux and macOS, `genkey -o` and `mergehex --attestation-key` first write the key to a
+hidden file `.solo-<pid>.tmp` in the output directory and then rename it. If the command is
+killed, or the machine stops, before the rename, that file stays. It holds the private key
+or part of it (mode 0600). List it with `ls -a <output directory>` and remove it when no
+other `solo` command is running. Until you remove it, a later run that gets the same
+process id fails with "File exists".
 
 ---
 

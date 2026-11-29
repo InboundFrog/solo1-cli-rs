@@ -31,6 +31,11 @@ pub fn cmd_version(json: bool) -> Result<()> {
 /// Generate an ECDSA P-256 keypair.
 /// Writes the private key to `output` (or stdout) and prints the public key.
 ///
+/// With `json` the output is one JSON object with `public_key`. Without
+/// `output` it also has `private_key`. With `output` the private key goes to
+/// the file only (as without `json`), the JSON has no `private_key`, and it
+/// has `private_key_path` instead.
+///
 /// # Errors
 /// Returns an error if keypair generation fails, writing the private key file
 /// fails, or JSON serialization fails.
@@ -39,9 +44,19 @@ pub fn cmd_genkey(output: Option<&Path>, json: bool) -> Result<()> {
 
     if json {
         use crate::output::{GenKeyOutput, print_json};
-        let out = GenKeyOutput {
-            private_key: priv_pem,
-            public_key: pub_pem,
+        let out = if let Some(out_path) = output {
+            write_private_key(out_path, &priv_pem)?;
+            GenKeyOutput {
+                private_key: None,
+                public_key: pub_pem,
+                private_key_path: Some(out_path.display().to_string()),
+            }
+        } else {
+            GenKeyOutput {
+                private_key: Some(priv_pem),
+                public_key: pub_pem,
+                private_key_path: None,
+            }
         };
         return print_json(&out);
     }
@@ -60,8 +75,8 @@ pub fn cmd_genkey(output: Option<&Path>, json: bool) -> Result<()> {
 /// Write a file that holds a private key to `path`.
 ///
 /// Used for the key from `genkey` and for the merged HEX from `mergehex` when
-/// it holds a user's attestation key. On Unix the write is private and
-/// atomic (see `write_private_key_inner`); on other systems it is a plain
+/// it holds a user's attestation key. On Unix the write is private, atomic
+/// and synced (see `write_private_key_inner`); on other systems it is a plain
 /// write. Every error names `path` and keeps the `ErrorKind` of the original
 /// error.
 fn write_private_key(path: &Path, contents: &str) -> std::io::Result<()> {
@@ -71,13 +86,25 @@ fn write_private_key(path: &Path, contents: &str) -> std::io::Result<()> {
 
 /// Unix version of `write_private_key`.
 ///
-/// The key is written to a temporary file in the same directory, with mode
-/// 0o600 (or less if the umask removes bits). The file is synced and then
-/// renamed over `path`. If any step fails, the temporary file is removed and
-/// an old file at `path` is left as it was. The new key is in a new file, so a
-/// handle that another program opened on the old file cannot read it. A
-/// symbolic link or any other kind of existing path gives an error and is left
-/// untouched.
+/// The key is written to a temporary file in the same directory (so the
+/// rename is atomic), named `.solo-<pid>.tmp`. The name does not hold the
+/// output name, so a long output name cannot make it too long. The process id
+/// keeps two programs apart; one process writes one key at a time. The file
+/// has mode 0o600 (or less if the umask removes bits). The file is synced and
+/// then renamed over `path`. If any step up to the rename fails, the temporary file
+/// is removed and an old file at `path` is left as it was. After the rename the
+/// directory is synced, so the rename is not lost if the power fails. If that
+/// last sync fails, the key is already in place and is not removed; the error
+/// says so ("written but not synced"), so the caller knows the file may not
+/// survive a power loss. On macOS `File::sync_all` calls `fcntl(F_FULLFSYNC)`
+/// (checked in the std source of Rust 1.99, `sys/fs/unix.rs`), so it flushes
+/// the drive cache too. Not checked: whether every file system accepts that
+/// call on a directory. The new key is in a new file, so a handle that another
+/// program opened on the old file cannot read it. A symbolic link or any other
+/// kind of existing path gives an error and is left untouched. If the program
+/// is killed, or the machine stops, after the create and before the rename, the
+/// temporary file stays and holds the key (or part of it); the README tells the
+/// user to remove it.
 #[cfg(unix)]
 fn write_private_key_inner(path: &Path, contents: &str) -> std::io::Result<()> {
     use std::io::Write;
@@ -95,13 +122,13 @@ fn write_private_key_inner(path: &Path, contents: &str) -> std::io::Result<()> {
         Err(e) => return Err(e),
     }
 
-    let name = path
-        .file_name()
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "output path has no file name"))?;
-    let mut temp_name = std::ffi::OsString::from(".");
-    temp_name.push(name);
-    temp_name.push(format!(".{}.tmp", std::process::id()));
-    let temp = path.with_file_name(temp_name);
+    if path.file_name().is_none() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "output path has no file name",
+        ));
+    }
+    let temp = path.with_file_name(format!(".solo-{}.tmp", std::process::id()));
 
     // If this fails, the name is not ours, so nothing is removed.
     let mut file = std::fs::OpenOptions::new()
@@ -109,6 +136,8 @@ fn write_private_key_inner(path: &Path, contents: &str) -> std::io::Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(&temp)?;
+    // Keep this `sync_all`: it makes the key reach the disk before the rename.
+    // No test fails if it is removed, so do not delete it as unneeded.
     let result = file
         .write_all(contents.as_bytes())
         .and_then(|()| file.sync_all())
@@ -117,7 +146,27 @@ fn write_private_key_inner(path: &Path, contents: &str) -> std::io::Result<()> {
         // Best effort: the original error is the one to report.
         let _ = std::fs::remove_file(&temp);
     }
-    result
+    result?;
+    // Keep this directory sync: it makes the rename survive a power loss.
+    // No test fails if it is removed, so do not delete it as unneeded.
+    std::fs::File::open(parent_dir(path))
+        .and_then(|dir| dir.sync_all())
+        .map_err(|e| {
+            std::io::Error::new(
+                e.kind(),
+                format!("key written but not synced (directory sync failed): {e}"),
+            )
+        })
+}
+
+/// The directory to sync after a rename onto `path`. The parent of a bare
+/// file name is the empty path, which cannot be opened, so use ".".
+#[cfg(unix)]
+fn parent_dir(path: &Path) -> &Path {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
 }
 
 /// Write a file that holds a private key to `path` (non-Unix fallback).
@@ -605,10 +654,18 @@ mod tests {
         clippy::as_conversions,
         clippy::cast_possible_truncation
     )]
-    use super::write_private_key;
+    use super::{parent_dir, write_private_key};
     use std::os::unix::fs::PermissionsExt;
 
     const KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----\n";
+
+    #[test]
+    fn test_parent_dir_of_bare_name_is_dot() {
+        use std::path::Path;
+        assert_eq!(parent_dir(Path::new("key.pem")), Path::new("."));
+        assert_eq!(parent_dir(Path::new("a/key.pem")), Path::new("a"));
+        assert_eq!(parent_dir(Path::new("/key.pem")), Path::new("/"));
+    }
 
     /// The private key file must be created with mode 0o600 so it is not
     /// readable by other local users.
@@ -742,7 +799,7 @@ mod tests {
     fn test_write_private_key_does_not_touch_foreign_temp_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("signing-key.pem");
-        let temp = dir.path().join(format!(".signing-key.pem.{}.tmp", std::process::id()));
+        let temp = dir.path().join(format!(".solo-{}.tmp", std::process::id()));
         std::fs::write(&path, "old").unwrap();
         std::fs::write(&temp, "foreign").unwrap();
 
@@ -751,6 +808,17 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
         assert_eq!(std::fs::read_to_string(&temp).unwrap(), "foreign");
+    }
+
+    /// An output name of 250 bytes is allowed by the file system, so it must work.
+    #[test]
+    fn test_write_private_key_accepts_250_byte_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("k".repeat(250));
+
+        write_private_key(&path, KEY_PEM).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), KEY_PEM);
     }
 
     /// After a good write only the key file is in the directory.
