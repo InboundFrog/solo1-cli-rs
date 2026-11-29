@@ -13,7 +13,7 @@ use solo1::firmware::{self, FirmwareJson};
 /// Write `firmware` to the device starting at `base_addr` with a progress bar,
 /// then send `CMD_DONE` with `signature` so the bootloader verifies and reboots.
 ///
-/// The device must already be in bootloader mode. `finalize_msg` is printed
+/// The device must already be in bootloader mode. `finalize_msg` is printed to stderr
 /// between the write loop and `CMD_DONE` (callers use different wording).
 ///
 /// # Errors
@@ -39,7 +39,7 @@ pub fn write_firmware(
     })?;
     pb.finish_with_message("written");
 
-    println!("{finalize_msg}");
+    eprintln!("{finalize_msg}");
     bootloader::finish_firmware(hid, signature)?;
     Ok(())
 }
@@ -93,7 +93,7 @@ pub fn cmd_program_bootloader(hid: &impl HidDevice, firmware_json: &Path) -> Res
 pub fn cmd_program_dfu(firmware_hex: &Path) -> Result<()> {
     use solo1::firmware::parse_hex_file;
 
-    println!("Parsing firmware HEX file: {}", firmware_hex.display());
+    eprintln!("Parsing firmware HEX file: {}", firmware_hex.display());
     let (base_addr, firmware_bytes) = parse_hex_file(firmware_hex)?;
     println!(
         "Base address: 0x{:08X}, size: {} bytes",
@@ -101,10 +101,10 @@ pub fn cmd_program_dfu(firmware_hex: &Path) -> Result<()> {
         firmware_bytes.len()
     );
 
-    println!("Opening ST DFU device (VID=0x0483, PID=0xDF11)...");
+    eprintln!("Opening ST DFU device (VID=0x0483, PID=0xDF11)...");
     let dfu = DfuDevice::open()?;
 
-    println!("Programming {} bytes via DFU...", firmware_bytes.len());
+    eprintln!("Programming {} bytes via DFU...", firmware_bytes.len());
     let pb = ProgressBar::new(0);
     pb.set_style(
         ProgressStyle::default_bar()
