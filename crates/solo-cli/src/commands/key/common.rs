@@ -36,7 +36,7 @@ pub fn prompt_and_get_pin_token(hid: &impl HidDevice) -> Result<Vec<u8>> {
     Ok(solo_ctap2::get_pin_token(hid, &prompt_pin()?)?)
 }
 
-/// Print `prompt` and require the user to type exactly "yes" to continue.
+/// Print `prompt` to stderr and require the user to type exactly "yes" to continue.
 ///
 /// Returns `Ok(true)` if the user typed "yes" (trimmed), `Ok(false)` for any
 /// other input, and `Err` only on I/O failure.
@@ -44,7 +44,7 @@ pub fn prompt_and_get_pin_token(hid: &impl HidDevice) -> Result<Vec<u8>> {
 /// # Errors
 /// Returns an error if reading a line from standard input fails.
 pub fn confirm(prompt: &str) -> Result<bool> {
-    println!("{prompt}");
+    eprintln!("{prompt}");
     let mut input = String::new();
     std::io::stdin().read_line(&mut input).map_err(SoloError::IoError)?;
     Ok(is_confirmed(&input))

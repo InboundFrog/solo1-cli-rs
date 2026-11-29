@@ -51,7 +51,7 @@ pub fn cmd_enter_dfu(hid: &impl HidDevice) -> Result<()> {
 pub fn cmd_leave_dfu() -> Result<()> {
     eprintln!("Leaving ST DFU mode...");
     DfuDevice::open()?.leave_dfu()?;
-    println!("Please powercycle the device (pull out, plug in again)");
+    eprintln!("Please powercycle the device (pull out, plug in again)");
     Ok(())
 }
 
