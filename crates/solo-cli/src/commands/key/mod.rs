@@ -14,7 +14,7 @@ pub use ops::{
     get_device_version,
 };
 pub use pin::{cmd_change_pin, cmd_set_pin};
-pub use probe::{SIGN_FILE_RP_ID, cmd_probe, cmd_sign_file, with_suffix};
+pub use probe::{SIGN_FILE_RP_ID, cmd_probe, cmd_sign_file, sha256_file, with_suffix};
 pub use rng::{cmd_rng_feedkernel, cmd_rng_hexbytes, cmd_rng_raw};
 pub use update::cmd_update;
 pub use verify::cmd_verify;
