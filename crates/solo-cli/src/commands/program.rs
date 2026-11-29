@@ -53,7 +53,7 @@ pub fn select_signature(hid: &impl HidDevice, fw: &FirmwareJson) -> Result<Vec<u
     let version = firmware::read_bootloader_version(hid);
     match &version {
         Some(v) => println!("Bootloader version: {v}"),
-        None => println!("Could not read bootloader version; using default signature."),
+        None => eprintln!("Could not read bootloader version; using default signature."),
     }
     Ok(fw.signature_for_bootloader(version.as_ref())?)
 }
