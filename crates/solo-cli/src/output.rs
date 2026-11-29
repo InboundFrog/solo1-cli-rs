@@ -88,8 +88,13 @@ pub struct CliVersionOutput {
 
 #[derive(Serialize)]
 pub struct GenKeyOutput {
-    pub private_key: String,
+    /// Left out when the private key went to a file (`--output`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private_key: Option<String>,
     pub public_key: String,
+    /// The file the private key was written to. Left out without `--output`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private_key_path: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -117,15 +122,59 @@ pub struct PingOutput {
     pub duration_ms: f64,
 }
 
+/// The result of `key sign-file --json`.
+#[derive(Debug, Serialize)]
+pub struct SignFileOutput {
+    pub file_hash: String,      // hex, SHA-256 of the file
+    pub signature: String,      // hex
+    pub signature_file: String, // path of the `.sig` file
+    pub authdata_file: String,  // path of the `.authdata` file
+}
+
+/// The result of `verify-file --json` for a good signature.
+///
+/// A failed check prints nothing to stdout: the error goes to stderr and the exit code is 1. The exit
+/// code is the result, so there is no `valid` field. This differs from `key verify --json`, which
+/// prints a report with `signature_valid: false` and then fails. `check_file_signature` stops at the
+/// first failed check and returns no facts, so there is no report to print.
+#[derive(Debug, Serialize)]
+pub struct VerifyFileOutput {
+    pub rp_id: String,
+    pub user_verified: bool,
+    pub sign_count: u32,
+}
+
+/// The result of `key probe --json`.
+#[derive(Debug, Serialize)]
+pub struct ProbeOutput {
+    pub hash_type: String, // as sent to the key, for example `Ed25519`
+    pub response: String,  // hex, the whole response
+    /// Ed25519 only, when the response is longer than 64 bytes: hex of the first 64 bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    /// Ed25519 only, when the response is longer than 64 bytes: hex of the bytes after the signature.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+}
+
 /// Serialize `value` to pretty JSON and print to stdout.
 ///
 /// # Errors
-/// Returns an error if `value` cannot be serialized to JSON.
+/// Returns an error if `value` cannot be serialized to JSON or if writing to stdout fails.
 pub fn print_json<T: Serialize>(value: &T) -> Result<()> {
-    println!(
+    write_json(&mut std::io::stdout().lock(), value)
+}
+
+/// Serialize `value` to pretty JSON and write it, with a newline, to `out`.
+///
+/// # Errors
+/// Returns an error if `value` cannot be serialized to JSON or if writing fails.
+pub fn write_json<T: Serialize>(out: &mut impl std::io::Write, value: &T) -> Result<()> {
+    writeln!(
+        out,
         "{}",
         serde_json::to_string_pretty(value).map_err(crate::error::SoloError::JsonError)?
-    );
+    )?;
     Ok(())
 }
 
@@ -286,12 +335,27 @@ mod tests {
     #[test]
     fn gen_key_output_serializes() {
         let out = GenKeyOutput {
-            private_key: "-----BEGIN PRIVATE KEY-----...".into(),
+            private_key: Some("-----BEGIN PRIVATE KEY-----...".into()),
             public_key: "-----BEGIN PUBLIC KEY-----...".into(),
+            private_key_path: None,
         };
         let json = serde_json::to_string(&out).unwrap();
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["private_key"], "-----BEGIN PRIVATE KEY-----...");
         assert_eq!(v["public_key"], "-----BEGIN PUBLIC KEY-----...");
+        assert!(v.get("private_key_path").is_none());
+    }
+
+    #[test]
+    fn gen_key_output_with_path_has_no_private_key() {
+        let out = GenKeyOutput {
+            private_key: None,
+            public_key: "-----BEGIN PUBLIC KEY-----...".into(),
+            private_key_path: Some("k.pem".into()),
+        };
+        let json = serde_json::to_string(&out).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(v.get("private_key").is_none());
+        assert_eq!(v["private_key_path"], "k.pem");
     }
 }

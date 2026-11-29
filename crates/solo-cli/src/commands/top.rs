@@ -1,8 +1,10 @@
 /// Top-level commands: version, genkey, sign, verify-file, mergehex, ls.
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::commands::key::{SIGN_FILE_RP_ID, with_suffix};
+use crate::commands::key::{sha256_file, with_suffix};
 use crate::error::{Result, SoloError};
+use crate::output::{VerifyFileOutput, write_json};
 use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
 use p256::pkcs8::DecodePublicKey;
 use sha2::{Digest, Sha256};
@@ -31,6 +33,11 @@ pub fn cmd_version(json: bool) -> Result<()> {
 /// Generate an ECDSA P-256 keypair.
 /// Writes the private key to `output` (or stdout) and prints the public key.
 ///
+/// With `json` the output is one JSON object with `public_key`. Without
+/// `output` it also has `private_key`. With `output` the private key goes to
+/// the file only (as without `json`), the JSON has no `private_key`, and it
+/// has `private_key_path` instead.
+///
 /// # Errors
 /// Returns an error if keypair generation fails, writing the private key file
 /// fails, or JSON serialization fails.
@@ -39,9 +46,19 @@ pub fn cmd_genkey(output: Option<&Path>, json: bool) -> Result<()> {
 
     if json {
         use crate::output::{GenKeyOutput, print_json};
-        let out = GenKeyOutput {
-            private_key: priv_pem,
-            public_key: pub_pem,
+        let out = if let Some(out_path) = output {
+            write_private_key(out_path, &priv_pem)?;
+            GenKeyOutput {
+                private_key: None,
+                public_key: pub_pem,
+                private_key_path: Some(out_path.display().to_string()),
+            }
+        } else {
+            GenKeyOutput {
+                private_key: Some(priv_pem),
+                public_key: pub_pem,
+                private_key_path: None,
+            }
         };
         return print_json(&out);
     }
@@ -60,8 +77,8 @@ pub fn cmd_genkey(output: Option<&Path>, json: bool) -> Result<()> {
 /// Write a file that holds a private key to `path`.
 ///
 /// Used for the key from `genkey` and for the merged HEX from `mergehex` when
-/// it holds a user's attestation key. On Unix the write is private and
-/// atomic (see `write_private_key_inner`); on other systems it is a plain
+/// it holds a user's attestation key. On Unix the write is private, atomic
+/// and synced (see `write_private_key_inner`); on other systems it is a plain
 /// write. Every error names `path` and keeps the `ErrorKind` of the original
 /// error.
 fn write_private_key(path: &Path, contents: &str) -> std::io::Result<()> {
@@ -71,13 +88,25 @@ fn write_private_key(path: &Path, contents: &str) -> std::io::Result<()> {
 
 /// Unix version of `write_private_key`.
 ///
-/// The key is written to a temporary file in the same directory, with mode
-/// 0o600 (or less if the umask removes bits). The file is synced and then
-/// renamed over `path`. If any step fails, the temporary file is removed and
-/// an old file at `path` is left as it was. The new key is in a new file, so a
-/// handle that another program opened on the old file cannot read it. A
-/// symbolic link or any other kind of existing path gives an error and is left
-/// untouched.
+/// The key is written to a temporary file in the same directory (so the
+/// rename is atomic), named `.solo-<pid>.tmp`. The name does not hold the
+/// output name, so a long output name cannot make it too long. The process id
+/// keeps two programs apart; one process writes one key at a time. The file
+/// has mode 0o600 (or less if the umask removes bits). The file is synced and
+/// then renamed over `path`. If any step up to the rename fails, the temporary file
+/// is removed and an old file at `path` is left as it was. After the rename the
+/// directory is synced, so the rename is not lost if the power fails. If that
+/// last sync fails, the key is already in place and is not removed; the error
+/// says so ("written but not synced"), so the caller knows the file may not
+/// survive a power loss. On macOS `File::sync_all` calls `fcntl(F_FULLFSYNC)`
+/// (checked in the std source of Rust 1.99, `sys/fs/unix.rs`), so it flushes
+/// the drive cache too. Not checked: whether every file system accepts that
+/// call on a directory. The new key is in a new file, so a handle that another
+/// program opened on the old file cannot read it. A symbolic link or any other
+/// kind of existing path gives an error and is left untouched. If the program
+/// is killed, or the machine stops, after the create and before the rename, the
+/// temporary file stays and holds the key (or part of it); the README tells the
+/// user to remove it.
 #[cfg(unix)]
 fn write_private_key_inner(path: &Path, contents: &str) -> std::io::Result<()> {
     use std::io::Write;
@@ -95,13 +124,13 @@ fn write_private_key_inner(path: &Path, contents: &str) -> std::io::Result<()> {
         Err(e) => return Err(e),
     }
 
-    let name = path
-        .file_name()
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "output path has no file name"))?;
-    let mut temp_name = std::ffi::OsString::from(".");
-    temp_name.push(name);
-    temp_name.push(format!(".{}.tmp", std::process::id()));
-    let temp = path.with_file_name(temp_name);
+    if path.file_name().is_none() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "output path has no file name",
+        ));
+    }
+    let temp = path.with_file_name(format!(".solo-{}.tmp", std::process::id()));
 
     // If this fails, the name is not ours, so nothing is removed.
     let mut file = std::fs::OpenOptions::new()
@@ -109,6 +138,8 @@ fn write_private_key_inner(path: &Path, contents: &str) -> std::io::Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(&temp)?;
+    // Keep this `sync_all`: it makes the key reach the disk before the rename.
+    // No test fails if it is removed, so do not delete it as unneeded.
     let result = file
         .write_all(contents.as_bytes())
         .and_then(|()| file.sync_all())
@@ -117,7 +148,27 @@ fn write_private_key_inner(path: &Path, contents: &str) -> std::io::Result<()> {
         // Best effort: the original error is the one to report.
         let _ = std::fs::remove_file(&temp);
     }
-    result
+    result?;
+    // Keep this directory sync: it makes the rename survive a power loss.
+    // No test fails if it is removed, so do not delete it as unneeded.
+    std::fs::File::open(parent_dir(path))
+        .and_then(|dir| dir.sync_all())
+        .map_err(|e| {
+            std::io::Error::new(
+                e.kind(),
+                format!("key written but not synced (directory sync failed): {e}"),
+            )
+        })
+}
+
+/// The directory to sync after a rename onto `path`. The parent of a bare
+/// file name is the empty path, which cannot be opened, so use ".".
+#[cfg(unix)]
+fn parent_dir(path: &Path) -> &Path {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
 }
 
 /// Write a file that holds a private key to `path` (non-Unix fallback).
@@ -159,6 +210,14 @@ pub fn cmd_sign(key_path: &Path, firmware_hex: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The checks of `verify-file` that are not about the files.
+pub struct FileChecks<'a> {
+    /// The rpId that the signature must be for.
+    pub host: &'a str,
+    /// Fail unless the signature counter is greater than this.
+    pub counter_above: Option<u32>,
+}
+
 /// What `check_file_signature` found in a good signature.
 #[derive(Debug, PartialEq, Eq)]
 pub struct FileSignatureFacts {
@@ -168,17 +227,18 @@ pub struct FileSignatureFacts {
 
 /// Check a `sign-file` signature. All checks must pass, or this returns an error that names the check.
 ///
-/// The key signs `auth_data || SHA-256(file)` with ES256 (ECDSA P-256, SHA-256).
+/// `file_hash` is the SHA-256 of the file. `host` is the rpId that the signature must be for. The key signs `auth_data || file_hash` with ES256 (ECDSA P-256, SHA-256).
 ///
 /// # Errors
 /// Returns `CryptoError` if the public key is not a P-256 PEM key, the authenticator data is too short
-/// or malformed, its rpIdHash is not that of the `sign-file` rpId, the user-present flag is not set,
+/// or malformed, its rpIdHash is not that of `host`, the user-present flag is not set,
 /// the signature is not DER, or the signature does not verify.
 pub fn check_file_signature(
     public_key_pem: &str,
     signature_der: &[u8],
     auth_data: &[u8],
-    file: &[u8],
+    file_hash: &[u8; 32],
+    host: &str,
 ) -> Result<FileSignatureFacts> {
     let key = VerifyingKey::from_public_key_pem(public_key_pem)
         .map_err(|e| SoloError::CryptoError(format!("The public key is not a P-256 PEM public key: {e}")))?;
@@ -187,9 +247,9 @@ pub fn check_file_signature(
         SoloError::CryptoError("The authenticator data is shorter than 37 bytes or is not valid".into())
     })?;
 
-    if parsed.rp_id_hash[..] != Sha256::digest(SIGN_FILE_RP_ID.as_bytes())[..] {
+    if parsed.rp_id_hash[..] != Sha256::digest(host.as_bytes())[..] {
         return Err(SoloError::CryptoError(format!(
-            "The authenticator data is not for the rpId {SIGN_FILE_RP_ID} (rpIdHash does not match)"
+            "The authenticator data is not for the rpId {host} (rpIdHash does not match)"
         )));
     }
 
@@ -202,7 +262,7 @@ pub fn check_file_signature(
     let signature = Signature::from_der(signature_der)
         .map_err(|e| SoloError::CryptoError(format!("The signature is not a valid DER ECDSA signature: {e}")))?;
 
-    let message = [auth_data, Sha256::digest(file).as_slice()].concat();
+    let message = [auth_data, file_hash].concat();
     key.verify(&message, &signature).map_err(|_| {
         SoloError::CryptoError(
             "The signature does not match: wrong public key, or the file or the authenticator data was changed".into(),
@@ -215,28 +275,49 @@ pub fn check_file_signature(
     })
 }
 
-/// Read an input file. The error says which input it was.
+/// Make the error of a failed read say which input it was.
+fn input_error(what: &str, path: &Path, e: &std::io::Error) -> SoloError {
+    SoloError::IoError(std::io::Error::new(
+        e.kind(),
+        format!("cannot read the {what} {}: {e}", path.display()),
+    ))
+}
+
+/// Read a small input file. The error says which input it was.
 fn read_input(what: &str, path: &Path) -> Result<Vec<u8>> {
-    std::fs::read(path).map_err(|e| {
-        SoloError::IoError(std::io::Error::new(
-            e.kind(),
-            format!("cannot read the {what} {}: {e}", path.display()),
-        ))
-    })
+    std::fs::read(path).map_err(|e| input_error(what, path, &e))
+}
+
+/// The JSON object of `verify-file --json` for a good signature. Prints nothing.
+fn verify_file_output(facts: &FileSignatureFacts, host: &str) -> VerifyFileOutput {
+    VerifyFileOutput {
+        rp_id: host.into(),
+        user_verified: facts.user_verified,
+        sign_count: facts.sign_count,
+    }
 }
 
 /// Check the signature of `sign-file` offline and print the result.
 ///
+/// The result goes to `out`. With `json`, a good signature prints one JSON object. A failed check
+/// prints nothing to `out` and is an error, as without `json`.
+///
+/// `checks.host` is the rpId that the signature must be for. A signature for another rpId fails, and the error names it.
+///
 /// `signature` and `authdata` default to `<file>.sig` and `<file>.authdata`.
 ///
 /// # Errors
-/// Returns an error if an input file cannot be read, or if any check of
-/// `check_file_signature` fails.
+/// Returns an error if an input file cannot be read, if any check of
+/// `check_file_signature` fails, or if `checks.counter_above` is set and the signature counter is not
+/// greater than it. A counter of 0 fails every `checks.counter_above`.
 pub fn cmd_verify_file(
     public_key: &Path,
     signature: Option<&Path>,
     authdata: Option<&Path>,
     file: &Path,
+    json: bool,
+    checks: &FileChecks,
+    out: &mut impl Write,
 ) -> Result<()> {
     let signature = signature.map_or_else(|| with_suffix(file, ".sig"), Path::to_path_buf);
     let authdata = authdata.map_or_else(|| with_suffix(file, ".authdata"), Path::to_path_buf);
@@ -248,13 +329,27 @@ pub fn cmd_verify_file(
         &key_pem,
         &read_input("signature file", &signature)?,
         &read_input("authenticator data file", &authdata)?,
-        &read_input("input file", file)?,
+        &sha256_file(file).map_err(|e| input_error("input file", file, &e))?,
+        checks.host,
     )?;
 
-    println!("The signature is good.");
-    println!("rpId: {SIGN_FILE_RP_ID}");
-    println!("User verified: {}", if facts.user_verified { "yes" } else { "no" });
-    println!("Signature counter: {}", facts.sign_count);
+    // The facts exist only after every check of the signature passed.
+    if let Some(n) = checks.counter_above
+        && facts.sign_count <= n
+    {
+        return Err(SoloError::CryptoError(format!(
+            "The signature counter {} is not above {n}",
+            facts.sign_count
+        )));
+    }
+
+    if json {
+        return write_json(out, &verify_file_output(&facts, checks.host));
+    }
+    writeln!(out, "The signature is good.")?;
+    writeln!(out, "rpId: {}", checks.host)?;
+    writeln!(out, "User verified: {}", if facts.user_verified { "yes" } else { "no" })?;
+    writeln!(out, "Signature counter: {}", facts.sign_count)?;
     Ok(())
 }
 
@@ -340,6 +435,7 @@ mod verify_file_tests {
         clippy::cast_possible_truncation
     )]
     use super::*;
+    use crate::commands::key::SIGN_FILE_RP_ID;
     use p256::ecdsa::{DerSignature, SigningKey, signature::Signer};
     use p256::pkcs8::{EncodePublicKey, LineEnding};
 
@@ -347,6 +443,10 @@ mod verify_file_tests {
 
     fn key() -> SigningKey {
         SigningKey::from_slice(&[0x42; 32]).unwrap()
+    }
+
+    fn hash_of(bytes: &[u8]) -> [u8; 32] {
+        Sha256::digest(bytes).into()
     }
 
     fn pem(k: &SigningKey) -> String {
@@ -380,9 +480,62 @@ mod verify_file_tests {
     }
 
     #[test]
+    fn host_must_match_the_rp_id_of_the_authenticator_data() {
+        let k = key();
+        let auth = auth_data("example.com", FLAG_UP, 1);
+        let sig = sign(&k, &auth, FILE);
+        let facts = check_file_signature(&pem(&k), &sig, &auth, &hash_of(FILE), "example.com").unwrap();
+        assert_eq!(facts.sign_count, 1);
+        let msg = err_text(check_file_signature(
+            &pem(&k),
+            &sig,
+            &auth,
+            &hash_of(FILE),
+            SIGN_FILE_RP_ID,
+        ));
+        assert!(msg.contains("not for the rpId solokeys.dev"), "{msg}");
+        // The other way round: a signature for the default host fails for another host, and the error names it.
+        let (pem, sig, auth) = good();
+        let msg = err_text(check_file_signature(&pem, &sig, &auth, &hash_of(FILE), "example.com"));
+        assert!(msg.contains("not for the rpId example.com"), "{msg}");
+    }
+
+    #[test]
+    fn command_uses_the_given_host_in_the_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = write_case(dir.path(), FILE); // signed for solokeys.dev
+        let k = key();
+        let auth = auth_data("example.com", FLAG_UP, 3);
+        std::fs::write(dir.path().join("doc.txt.sig"), sign(&k, &auth, FILE)).unwrap();
+        std::fs::write(dir.path().join("doc.txt.authdata"), &auth).unwrap();
+        let pubkey = dir.path().join("pub.pem");
+        let checks = |host| FileChecks {
+            host,
+            counter_above: None,
+        };
+        let mut out = Vec::new();
+        cmd_verify_file(&pubkey, None, None, &file, true, &checks("example.com"), &mut out).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["rp_id"], "example.com");
+        let mut out = Vec::new();
+        cmd_verify_file(&pubkey, None, None, &file, false, &checks("example.com"), &mut out).unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("rpId: example.com\n"));
+        let err = cmd_verify_file(
+            &pubkey,
+            None,
+            None,
+            &file,
+            false,
+            &checks(SIGN_FILE_RP_ID),
+            &mut Vec::new(),
+        );
+        assert!(err.unwrap_err().to_string().contains("not for the rpId solokeys.dev"));
+    }
+
+    #[test]
     fn good_signature_passes_and_reports_facts() {
         let (pem, sig, auth) = good();
-        let facts = check_file_signature(&pem, &sig, &auth, FILE).unwrap();
+        let facts = check_file_signature(&pem, &sig, &auth, &hash_of(FILE), SIGN_FILE_RP_ID).unwrap();
         assert_eq!(
             facts,
             FileSignatureFacts {
@@ -393,7 +546,7 @@ mod verify_file_tests {
 
         let k = key();
         let auth = auth_data(SIGN_FILE_RP_ID, FLAG_UP | FLAG_UV, 0x0102_0304);
-        let facts = check_file_signature(&pem, &sign(&k, &auth, FILE), &auth, FILE).unwrap();
+        let facts = check_file_signature(&pem, &sign(&k, &auth, FILE), &auth, &hash_of(FILE), SIGN_FILE_RP_ID).unwrap();
         assert!(facts.user_verified);
         assert_eq!(facts.sign_count, 0x0102_0304);
     }
@@ -403,14 +556,26 @@ mod verify_file_tests {
         let (pem, sig, auth) = good();
         let mut file = FILE.to_vec();
         file[0] ^= 1;
-        assert!(err_text(check_file_signature(&pem, &sig, &auth, &file)).contains("does not match"));
+        assert!(
+            err_text(check_file_signature(
+                &pem,
+                &sig,
+                &auth,
+                &hash_of(&file),
+                SIGN_FILE_RP_ID
+            ))
+            .contains("does not match")
+        );
     }
 
     #[test]
     fn changed_authdata_fails() {
         let (pem, sig, mut auth) = good();
         auth[36] ^= 1; // the signature counter
-        assert!(err_text(check_file_signature(&pem, &sig, &auth, FILE)).contains("does not match"));
+        assert!(
+            err_text(check_file_signature(&pem, &sig, &auth, &hash_of(FILE), SIGN_FILE_RP_ID))
+                .contains("does not match")
+        );
     }
 
     #[test]
@@ -419,17 +584,26 @@ mod verify_file_tests {
         let mut auth = auth_data(SIGN_FILE_RP_ID, FLAG_UP, 1);
         auth.extend_from_slice(&[0xA0]);
         let sig = sign(&k, &auth, FILE);
-        check_file_signature(&pem(&k), &sig, &auth, FILE).unwrap();
+        check_file_signature(&pem(&k), &sig, &auth, &hash_of(FILE), SIGN_FILE_RP_ID).unwrap();
         // A signature over the 37-byte header only must not pass for the longer data.
         let short_sig = sign(&k, &auth[..37], FILE);
-        assert!(check_file_signature(&pem(&k), &short_sig, &auth, FILE).is_err());
+        assert!(check_file_signature(&pem(&k), &short_sig, &auth, &hash_of(FILE), SIGN_FILE_RP_ID).is_err());
     }
 
     #[test]
     fn wrong_public_key_fails() {
         let (_, sig, auth) = good();
         let other = pem(&SigningKey::from_slice(&[0x43; 32]).unwrap());
-        assert!(err_text(check_file_signature(&other, &sig, &auth, FILE)).contains("does not match"));
+        assert!(
+            err_text(check_file_signature(
+                &other,
+                &sig,
+                &auth,
+                &hash_of(FILE),
+                SIGN_FILE_RP_ID
+            ))
+            .contains("does not match")
+        );
     }
 
     #[test]
@@ -437,7 +611,13 @@ mod verify_file_tests {
         let k = key();
         let auth = auth_data("example.com", FLAG_UP, 1);
         let sig = sign(&k, &auth, FILE);
-        let msg = err_text(check_file_signature(&pem(&k), &sig, &auth, FILE));
+        let msg = err_text(check_file_signature(
+            &pem(&k),
+            &sig,
+            &auth,
+            &hash_of(FILE),
+            SIGN_FILE_RP_ID,
+        ));
         assert!(msg.contains("rpIdHash"), "{msg}");
     }
 
@@ -446,7 +626,13 @@ mod verify_file_tests {
         let k = key();
         let auth = auth_data(SIGN_FILE_RP_ID, FLAG_UV, 1);
         let sig = sign(&k, &auth, FILE);
-        let msg = err_text(check_file_signature(&pem(&k), &sig, &auth, FILE));
+        let msg = err_text(check_file_signature(
+            &pem(&k),
+            &sig,
+            &auth,
+            &hash_of(FILE),
+            SIGN_FILE_RP_ID,
+        ));
         assert!(msg.contains("user-present"), "{msg}");
     }
 
@@ -454,7 +640,13 @@ mod verify_file_tests {
     fn short_authdata_fails() {
         let (pem, sig, auth) = good();
         for len in [0, 1, 32, 36] {
-            let msg = err_text(check_file_signature(&pem, &sig, &auth[..len], FILE));
+            let msg = err_text(check_file_signature(
+                &pem,
+                &sig,
+                &auth[..len],
+                &hash_of(FILE),
+                SIGN_FILE_RP_ID,
+            ));
             assert!(msg.contains("shorter than 37"), "len {len}: {msg}");
             assert!(!msg.contains("device"), "len {len}: {msg}");
         }
@@ -464,7 +656,7 @@ mod verify_file_tests {
     fn cut_short_attested_data_fails_without_mentioning_a_device() {
         let (pem, sig, _) = good();
         let auth = auth_data(SIGN_FILE_RP_ID, FLAG_UP | 0x40, 1); // AT flag, but no attested data
-        let msg = err_text(check_file_signature(&pem, &sig, &auth, FILE));
+        let msg = err_text(check_file_signature(&pem, &sig, &auth, &hash_of(FILE), SIGN_FILE_RP_ID));
         assert!(msg.contains("shorter than 37 bytes or is not valid"), "{msg}");
         assert!(!msg.contains("device"), "{msg}");
     }
@@ -483,7 +675,7 @@ mod verify_file_tests {
             &with_extra_byte,
             &zero_r,
         ] {
-            let msg = err_text(check_file_signature(&pem, bad, &auth, FILE));
+            let msg = err_text(check_file_signature(&pem, bad, &auth, &hash_of(FILE), SIGN_FILE_RP_ID));
             assert!(msg.contains("not a valid DER ECDSA signature"), "{msg}");
         }
     }
@@ -496,11 +688,20 @@ mod verify_file_tests {
             "not pem",
             "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n",
         ] {
-            let msg = err_text(check_file_signature(bad, &sig, &auth, FILE));
+            let msg = err_text(check_file_signature(bad, &sig, &auth, &hash_of(FILE), SIGN_FILE_RP_ID));
             assert!(msg.contains("P-256 PEM public key"), "{msg}");
         }
         // A good key body under the wrong PEM label.
-        assert!(check_file_signature(&pem.replace("PUBLIC KEY", "CERTIFICATE"), &sig, &auth, FILE).is_err());
+        assert!(
+            check_file_signature(
+                &pem.replace("PUBLIC KEY", "CERTIFICATE"),
+                &sig,
+                &auth,
+                &hash_of(FILE),
+                SIGN_FILE_RP_ID
+            )
+            .is_err()
+        );
     }
 
     /// A vector made with OpenSSL only (new P-256 key, `openssl dgst -sha256 -sign` over the
@@ -518,7 +719,7 @@ K1AvWLn046q1Ik2YKVlH6a1ub/59Px9p0EYH/EJ99cnrKYqvALq666Q+Vw==\n\
     fn openssl_vector_passes_and_a_cut_file_fails() {
         let sig = hex::decode(VECTOR_SIG).unwrap();
         let auth = hex::decode(VECTOR_AUTH).unwrap();
-        let facts = check_file_signature(VECTOR_KEY, &sig, &auth, VECTOR_FILE).unwrap();
+        let facts = check_file_signature(VECTOR_KEY, &sig, &auth, &hash_of(VECTOR_FILE), SIGN_FILE_RP_ID).unwrap();
         assert_eq!(
             facts,
             FileSignatureFacts {
@@ -527,7 +728,16 @@ K1AvWLn046q1Ik2YKVlH6a1ub/59Px9p0EYH/EJ99cnrKYqvALq666Q+Vw==\n\
             }
         );
         let cut = &VECTOR_FILE[..VECTOR_FILE.len() - 1];
-        assert!(err_text(check_file_signature(VECTOR_KEY, &sig, &auth, cut)).contains("does not match"));
+        assert!(
+            err_text(check_file_signature(
+                VECTOR_KEY,
+                &sig,
+                &auth,
+                &hash_of(cut),
+                SIGN_FILE_RP_ID
+            ))
+            .contains("does not match")
+        );
     }
 
     #[test]
@@ -538,7 +748,49 @@ K1AvWLn046q1Ik2YKVlH6a1ub/59Px9p0EYH/EJ99cnrKYqvALq666Q+Vw==\n\
             .unwrap()
             .to_pkcs8_pem(LineEnding::LF)
             .unwrap();
-        let msg = err_text(check_file_signature(&private, &sig, &auth, FILE));
+        let msg = err_text(check_file_signature(
+            &private,
+            &sig,
+            &auth,
+            &hash_of(FILE),
+            SIGN_FILE_RP_ID,
+        ));
+        assert!(msg.contains("P-256 PEM public key"), "{msg}");
+    }
+
+    /// A valid P-384 public key made once with OpenSSL (`secp384r1`). The private key was not kept.
+    const P384_PUBLIC_KEY: &str = "-----BEGIN PUBLIC KEY-----\n\
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEILnRpmmnDRf0IOdJUGOzEwiuuaSXsk70\n\
+eaI+zOgjIgn3sWv2oQXfKu4cJnVnfs9XNBFjhCOECci6vQISHhHyTsAB5V52fiVE\n\
+zw3vnWnmY4Vu4+iJ0sjG6DNAZL6Z2xut\n\
+-----END PUBLIC KEY-----\n";
+
+    #[test]
+    fn p384_public_key_is_refused() {
+        let (_, sig, auth) = good();
+        let msg = err_text(check_file_signature(
+            P384_PUBLIC_KEY,
+            &sig,
+            &auth,
+            &hash_of(FILE),
+            SIGN_FILE_RP_ID,
+        ));
+        assert!(msg.contains("not a P-256 PEM public key"), "{msg}");
+    }
+
+    #[test]
+    fn sec1_private_key_pem_is_refused_as_public_key() {
+        let (_, sig, auth) = good();
+        let secret = p256::SecretKey::from_slice(&[0x42; 32]).unwrap();
+        let sec1 = secret.to_sec1_pem(LineEnding::LF).unwrap();
+        assert!(sec1.contains("BEGIN EC PRIVATE KEY"));
+        let msg = err_text(check_file_signature(
+            &sec1,
+            &sig,
+            &auth,
+            &hash_of(FILE),
+            SIGN_FILE_RP_ID,
+        ));
         assert!(msg.contains("P-256 PEM public key"), "{msg}");
     }
 
@@ -546,12 +798,36 @@ K1AvWLn046q1Ik2YKVlH6a1ub/59Px9p0EYH/EJ99cnrKYqvALq666Q+Vw==\n\
     fn command_fails_for_missing_or_non_text_public_key() {
         let dir = tempfile::tempdir().unwrap();
         let file = write_case(dir.path(), FILE);
-        let err = cmd_verify_file(&dir.path().join("none.pem"), None, None, &file).unwrap_err();
+        let err = cmd_verify_file(
+            &dir.path().join("none.pem"),
+            None,
+            None,
+            &file,
+            false,
+            &FileChecks {
+                host: SIGN_FILE_RP_ID,
+                counter_above: None,
+            },
+            &mut Vec::new(),
+        )
+        .unwrap_err();
         assert!(matches!(err, SoloError::IoError(_)));
         assert!(err.to_string().contains("public key file"));
 
         std::fs::write(dir.path().join("bin.pem"), [0xFF, 0xFE, 0x00]).unwrap();
-        let err = cmd_verify_file(&dir.path().join("bin.pem"), None, None, &file).unwrap_err();
+        let err = cmd_verify_file(
+            &dir.path().join("bin.pem"),
+            None,
+            None,
+            &file,
+            false,
+            &FileChecks {
+                host: SIGN_FILE_RP_ID,
+                counter_above: None,
+            },
+            &mut Vec::new(),
+        )
+        .unwrap_err();
         assert!(matches!(err, SoloError::CryptoError(_)));
         assert!(err.to_string().contains("not text"));
     }
@@ -571,15 +847,251 @@ K1AvWLn046q1Ik2YKVlH6a1ub/59Px9p0EYH/EJ99cnrKYqvALq666Q+Vw==\n\
     fn command_uses_default_sig_and_authdata_paths() {
         let dir = tempfile::tempdir().unwrap();
         let file = write_case(dir.path(), FILE);
-        cmd_verify_file(&dir.path().join("pub.pem"), None, None, &file).unwrap();
+        cmd_verify_file(
+            &dir.path().join("pub.pem"),
+            None,
+            None,
+            &file,
+            false,
+            &FileChecks {
+                host: SIGN_FILE_RP_ID,
+                counter_above: None,
+            },
+            &mut Vec::new(),
+        )
+        .unwrap();
 
         // A changed file is an error; so is a missing default file.
         let file = write_case(dir.path(), b"other");
-        assert!(cmd_verify_file(&dir.path().join("pub.pem"), None, None, &file).is_err());
+        assert!(
+            cmd_verify_file(
+                &dir.path().join("pub.pem"),
+                None,
+                None,
+                &file,
+                false,
+                &FileChecks {
+                    host: SIGN_FILE_RP_ID,
+                    counter_above: None
+                },
+                &mut Vec::new()
+            )
+            .is_err()
+        );
         std::fs::remove_file(dir.path().join("doc.txt.authdata")).unwrap();
-        let err = cmd_verify_file(&dir.path().join("pub.pem"), None, None, &file).unwrap_err();
+        let err = cmd_verify_file(
+            &dir.path().join("pub.pem"),
+            None,
+            None,
+            &file,
+            false,
+            &FileChecks {
+                host: SIGN_FILE_RP_ID,
+                counter_above: None,
+            },
+            &mut Vec::new(),
+        )
+        .unwrap_err();
         assert!(matches!(err, SoloError::IoError(_)));
         assert!(err.to_string().contains("authenticator data file"));
+    }
+
+    #[test]
+    fn json_value_has_the_facts() {
+        let v = serde_json::to_value(verify_file_output(
+            &FileSignatureFacts {
+                user_verified: true,
+                sign_count: 3,
+            },
+            SIGN_FILE_RP_ID,
+        ))
+        .unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"rp_id": "solokeys.dev", "user_verified": true, "sign_count": 3})
+        );
+        let v = serde_json::to_value(verify_file_output(
+            &FileSignatureFacts {
+                user_verified: false,
+                sign_count: 0,
+            },
+            SIGN_FILE_RP_ID,
+        ))
+        .unwrap();
+        assert_eq!(v["user_verified"], false);
+        assert_eq!(v["sign_count"], 0);
+    }
+
+    #[test]
+    fn counter_above_passes_only_for_a_greater_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = write_case(dir.path(), FILE); // the count is 3
+        let pubkey = dir.path().join("pub.pem");
+        let run = |n: Option<u32>, json: bool| {
+            let mut out = Vec::new();
+            let r = cmd_verify_file(
+                &pubkey,
+                None,
+                None,
+                &file,
+                json,
+                &FileChecks {
+                    host: SIGN_FILE_RP_ID,
+                    counter_above: n,
+                },
+                &mut out,
+            );
+            (r, out)
+        };
+        for n in [None, Some(0), Some(2)] {
+            let (r, out) = run(n, true);
+            r.unwrap();
+            assert_eq!(out.first(), Some(&b'{'));
+        }
+        for n in [3, 4, u32::MAX] {
+            let (r, out) = run(Some(n), true);
+            let msg = r.unwrap_err().to_string();
+            assert!(
+                msg.ends_with(&format!("The signature counter 3 is not above {n}")),
+                "{msg}"
+            );
+            assert_eq!(out, Vec::<u8>::new());
+        }
+    }
+
+    #[test]
+    fn counter_above_fails_for_a_zero_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = write_case(dir.path(), FILE);
+        let k = key();
+        let auth = auth_data(SIGN_FILE_RP_ID, FLAG_UP, 0);
+        std::fs::write(dir.path().join("doc.txt.sig"), sign(&k, &auth, FILE)).unwrap();
+        std::fs::write(dir.path().join("doc.txt.authdata"), &auth).unwrap();
+        let pubkey = dir.path().join("pub.pem");
+        cmd_verify_file(
+            &pubkey,
+            None,
+            None,
+            &file,
+            false,
+            &FileChecks {
+                host: SIGN_FILE_RP_ID,
+                counter_above: None,
+            },
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let err = cmd_verify_file(
+            &pubkey,
+            None,
+            None,
+            &file,
+            false,
+            &FileChecks {
+                host: SIGN_FILE_RP_ID,
+                counter_above: Some(0),
+            },
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("counter 0 is not above 0"));
+    }
+
+    #[test]
+    fn bad_signature_still_gives_the_signature_error_with_counter_above() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = write_case(dir.path(), FILE);
+        let mut auth = std::fs::read(dir.path().join("doc.txt.authdata")).unwrap();
+        auth[36] ^= 1; // the count becomes 2
+        std::fs::write(dir.path().join("doc.txt.authdata"), &auth).unwrap();
+        let err = cmd_verify_file(
+            &dir.path().join("pub.pem"),
+            None,
+            None,
+            &file,
+            false,
+            &FileChecks {
+                host: SIGN_FILE_RP_ID,
+                counter_above: Some(1),
+            },
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("does not match"), "{err}");
+    }
+
+    #[test]
+    fn json_mode_writes_exactly_one_json_object() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = write_case(dir.path(), FILE);
+        let mut out = Vec::new();
+        cmd_verify_file(
+            &dir.path().join("pub.pem"),
+            None,
+            None,
+            &file,
+            true,
+            &FileChecks {
+                host: SIGN_FILE_RP_ID,
+                counter_above: None,
+            },
+            &mut out,
+        )
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"rp_id": "solokeys.dev", "user_verified": false, "sign_count": 3})
+        );
+    }
+
+    #[test]
+    fn text_mode_lines_are_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = write_case(dir.path(), FILE);
+        let mut out = Vec::new();
+        cmd_verify_file(
+            &dir.path().join("pub.pem"),
+            None,
+            None,
+            &file,
+            false,
+            &FileChecks {
+                host: SIGN_FILE_RP_ID,
+                counter_above: None,
+            },
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "The signature is good.\nrpId: solokeys.dev\nUser verified: no\nSignature counter: 3\n"
+        );
+    }
+
+    #[test]
+    fn failed_check_writes_nothing_to_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = write_case(dir.path(), b"other");
+        for json in [true, false] {
+            let mut out = Vec::new();
+            let err = cmd_verify_file(
+                &dir.path().join("pub.pem"),
+                None,
+                None,
+                &file,
+                json,
+                &FileChecks {
+                    host: SIGN_FILE_RP_ID,
+                    counter_above: None,
+                },
+                &mut out,
+            )
+            .unwrap_err();
+            assert!(matches!(err, SoloError::CryptoError(_)));
+            assert_eq!(out, Vec::<u8>::new());
+        }
     }
 
     #[test]
@@ -590,7 +1102,19 @@ K1AvWLn046q1Ik2YKVlH6a1ub/59Px9p0EYH/EJ99cnrKYqvALq666Q+Vw==\n\
         let auth = dir.path().join("a.ad");
         std::fs::rename(dir.path().join("doc.txt.sig"), &sig).unwrap();
         std::fs::rename(dir.path().join("doc.txt.authdata"), &auth).unwrap();
-        cmd_verify_file(&dir.path().join("pub.pem"), Some(&sig), Some(&auth), &file).unwrap();
+        cmd_verify_file(
+            &dir.path().join("pub.pem"),
+            Some(&sig),
+            Some(&auth),
+            &file,
+            false,
+            &FileChecks {
+                host: SIGN_FILE_RP_ID,
+                counter_above: None,
+            },
+            &mut Vec::new(),
+        )
+        .unwrap();
     }
 }
 
@@ -605,10 +1129,18 @@ mod tests {
         clippy::as_conversions,
         clippy::cast_possible_truncation
     )]
-    use super::write_private_key;
+    use super::{parent_dir, write_private_key};
     use std::os::unix::fs::PermissionsExt;
 
     const KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----\n";
+
+    #[test]
+    fn test_parent_dir_of_bare_name_is_dot() {
+        use std::path::Path;
+        assert_eq!(parent_dir(Path::new("key.pem")), Path::new("."));
+        assert_eq!(parent_dir(Path::new("a/key.pem")), Path::new("a"));
+        assert_eq!(parent_dir(Path::new("/key.pem")), Path::new("/"));
+    }
 
     /// The private key file must be created with mode 0o600 so it is not
     /// readable by other local users.
@@ -742,7 +1274,7 @@ mod tests {
     fn test_write_private_key_does_not_touch_foreign_temp_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("signing-key.pem");
-        let temp = dir.path().join(format!(".signing-key.pem.{}.tmp", std::process::id()));
+        let temp = dir.path().join(format!(".solo-{}.tmp", std::process::id()));
         std::fs::write(&path, "old").unwrap();
         std::fs::write(&temp, "foreign").unwrap();
 
@@ -751,6 +1283,17 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
         assert_eq!(std::fs::read_to_string(&temp).unwrap(), "foreign");
+    }
+
+    /// An output name of 250 bytes is allowed by the file system, so it must work.
+    #[test]
+    fn test_write_private_key_accepts_250_byte_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("k".repeat(250));
+
+        write_private_key(&path, KEY_PEM).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), KEY_PEM);
     }
 
     /// After a good write only the key file is in the directory.
