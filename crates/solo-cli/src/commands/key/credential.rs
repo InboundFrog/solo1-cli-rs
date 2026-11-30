@@ -530,7 +530,9 @@ mod tests {
     }
 
     fn enumerate(answer: Vec<u8>) -> crate::error::Result<Vec<(String, Vec<u8>)>> {
-        enumerate_credentials_for_rp(&MockDevice::new(vec![Ok(answer)]), &[0u8; 32], &[0u8; 32])
+        let pin_token: [u8; 32] = rand::random();
+        let rp_id_hash: [u8; 32] = rand::random();
+        enumerate_credentials_for_rp(&MockDevice::new(vec![Ok(answer)]), &pin_token, &rp_id_hash)
     }
 
     #[test]
