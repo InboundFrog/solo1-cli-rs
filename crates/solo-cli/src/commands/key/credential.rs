@@ -584,7 +584,7 @@ mod tests {
         let Err(SoloError::MalformedResponse(msg)) = r else {
             panic!("expected MalformedResponse, got {r:?}")
         };
-        assert!(msg.contains("alice"), "message names the user: {msg}");
+        assert!(msg.contains("alice"));
     }
 
     #[test]
