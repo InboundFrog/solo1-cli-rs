@@ -335,7 +335,6 @@ fn require_cose_int(pairs: &[(Value, Value)], key: i64, name: &str, expected: i6
 /// A missing coordinate gives [`Error::Protocol`].
 /// [`Error::Crypto`] is returned if the PEM encoding fails.
 pub fn cose_key_pem_from_trailing(trailing: &[u8]) -> Result<String> {
-    use p256::pkcs8::{EncodePublicKey, LineEnding};
     let value: Value = ciborium::de::from_reader(trailing)
         .map_err(|e| Error::MalformedResponse(format!("Credential public key is not valid CBOR: {e}")))?;
     let Value::Map(pairs) = value else {
@@ -343,10 +342,22 @@ pub fn cose_key_pem_from_trailing(trailing: &[u8]) -> Result<String> {
             "Credential public key is not a CBOR map".into(),
         ));
     };
-    require_cose_int(&pairs, 1, "kty", 2)?;
-    require_cose_int(&pairs, 3, "alg", -7)?;
-    require_cose_int(&pairs, -1, "crv", 1)?;
-    cose_to_public_key(&pairs)?
+    cose_pairs_to_pem(&pairs)
+}
+
+/// Convert a `COSE_Key` map (EC2 / P-256) to a PEM text (`SubjectPublicKeyInfo`, LF line endings).
+///
+/// # Errors
+/// Returns [`Error::MalformedResponse`] if `kty` (1) is not 2 (EC2), `alg` (3) is not
+/// -7 (ES256) or `crv` (-1) is not 1 (P-256) (also when one of them is missing), and
+/// the errors of [`cose_to_public_key`]. [`Error::Crypto`] is returned if the PEM
+/// encoding fails.
+pub fn cose_pairs_to_pem(pairs: &[(Value, Value)]) -> Result<String> {
+    use p256::pkcs8::{EncodePublicKey, LineEnding};
+    require_cose_int(pairs, 1, "kty", 2)?;
+    require_cose_int(pairs, 3, "alg", -7)?;
+    require_cose_int(pairs, -1, "crv", 1)?;
+    cose_to_public_key(pairs)?
         .to_public_key_pem(LineEnding::LF)
         .map_err(|e| Error::Crypto(format!("Public key PEM encode error: {e}")))
 }

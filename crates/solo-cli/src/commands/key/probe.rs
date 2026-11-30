@@ -136,13 +136,12 @@ pub const SIGN_FILE_RP_ID: &str = "solokeys.dev";
 /// `host` is the rpId. It must be the rpId that the credential was made with.
 ///
 /// # Errors
-/// Returns an error if `credential_id` is not valid hex, if the file cannot be
-/// read, if the getAssertion request fails, if the response is missing the
-/// authData or the signature (no file is written then), if writing the
-/// `.sig` or `.authdata` file fails, or if writing to `out` or `err` fails.
+/// Returns an error if the file cannot be read, if the getAssertion request fails, if the
+/// response is missing the authData or the signature (no file is written then), if writing
+/// the `.sig` or `.authdata` file fails, or if writing to `out` or `err` fails.
 pub fn cmd_sign_file(
     hid: &impl HidDevice,
-    credential_id: &str,
+    credential_id: &[u8],
     host: &str,
     filename: &Path,
     json: bool,
@@ -151,8 +150,7 @@ pub fn cmd_sign_file(
 ) -> Result<()> {
     use ciborium::value::Value;
 
-    // Decode the hex credential ID. `cmd_challenge_response` does the same.
-    let cred_id_bytes = hex::decode(credential_id).map_err(SoloError::InvalidHex)?;
+    let cred_id_bytes = credential_id.to_vec();
 
     // Read the file. Use its SHA-256 hash as the clientDataHash.
     let file_hash = sha256_file(filename)?.to_vec();
@@ -491,7 +489,7 @@ mod tests {
         use solo_ctaphid::mock::MockDevice;
         let device = MockDevice::new(vec![Ok(ga_response(Some(&[0x11; 37]), Some(&[0xAA, 0xBB])))]);
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        cmd_sign_file(&device, "abcd", SIGN_FILE_RP_ID, path, json, &mut out, &mut err).unwrap();
+        cmd_sign_file(&device, &[0xab, 0xcd], SIGN_FILE_RP_ID, path, json, &mut out, &mut err).unwrap();
         (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
     }
 
@@ -520,7 +518,16 @@ mod tests {
                 std::cell::RefCell::default(),
                 ga_response(Some(&[0x11; 37]), Some(&[0xAA])),
             );
-            cmd_sign_file(&device, "abcd", host, &path, false, &mut Vec::new(), &mut Vec::new()).unwrap();
+            cmd_sign_file(
+                &device,
+                &[0xab, 0xcd],
+                host,
+                &path,
+                false,
+                &mut Vec::new(),
+                &mut Vec::new(),
+            )
+            .unwrap();
             let sent = device.0.borrow();
             // The first byte is the CTAP2 command number, the rest is the CBOR request.
             let request: Value = ciborium::de::from_reader(&sent[1..]).unwrap();

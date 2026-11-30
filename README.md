@@ -116,7 +116,7 @@ solo key disable-updates                   # Permanently disable firmware update
 solo key keyboard <DATA>                   # Program keyboard sequence (max 64 bytes)
 solo key probe <HASH_TYPE> <FILE>          # Calculate hash on device (sha256|sha512|rsa2048|ed25519, file <=6144 bytes)
 solo key sign-file <CREDENTIAL_ID> <FILE> [--host <HOST>]
-                                           # Sign file with resident credential (ID is hex); writes FILE.sig and FILE.authdata
+                                           # Sign file with resident credential (ID is hex or base64); writes FILE.sig and FILE.authdata
 solo key update [--firmware FILE.json]     # Update firmware (downloads latest if omitted)
 ```
 
@@ -150,19 +150,31 @@ rejects it in one of them and counts a failed attempt.
 ```sh
 solo key credential info                # Get credential slot info
 solo key credential ls                  # List resident credentials
-solo key credential rm <ID>             # Remove credential by base64 ID
+solo key credential rm <ID>             # Remove credential by ID (hex or base64)
 solo key credential rm --host <HOST> --user <USER>
                                          # Remove credential by relying party and username
 solo key credential create --host <HOST> --user <USER> [--prompt <TEXT>] [--public-key-out <FILE>]
                                          # Create FIDO2 credential with hmac-secret
 ```
 
+Credential IDs: `credential create` prints the credential ID as hex. `credential ls` prints it as base64. Every
+command that takes a credential ID (`challenge-response`, `sign-file`, `credential rm`) accepts both
+forms. A text of only hex digits (0-9, a-f, A-F) with an even length is read as hex. Anything else
+is read as base64, in the standard or the URL-safe alphabet, with or without `=` padding. A
+base64 ID that is made only of hex digits and has an even length would be read as hex. The ID that
+`credential ls` prints ends in `==`, so it is never read as hex.
+
 `credential create` prints the credential ID. With `--public-key-out <FILE>`, it also writes the
 public key of the new credential to FILE as PEM text. With `--json`, the JSON object has the extra
-field `public_key_pem`. `solo` does not give the key of a credential that already exists, so save it
-when you create the credential. You need it to check the signatures of `sign-file`. If the key
+field `public_key_pem`. You need the key to check the signatures of `sign-file`. If the key
 cannot be read, the error text holds the credential ID. If the file cannot be written, the error
 text holds the PEM text.
+
+`credential ls` does not print public keys in text mode. With `--json`, each entry has the field
+`public_key_pem` (PEM text) when the security key sends the public key of the credential. If it sends
+none, or sends one that cannot be read, the field is left out. A key that cannot be read also gives
+a warning on stderr. To save the key of an existing credential, run `credential ls` with `--json` and
+write the field to a file.
 
 #### Sign a file and check the signature
 
@@ -184,7 +196,8 @@ signs the authenticator data followed by the hash (ES256, as in the CTAP2 specif
 - `FILE.authdata`: the authenticator data that was signed.
 
 To check the signature, you need the file, `FILE.sig`, `FILE.authdata` and the public key of the
-credential. Get the public key with `credential create --public-key-out pub.pem`.
+credential. Get the public key with `credential create --public-key-out pub.pem`, or from
+`credential ls --json`.
 
 The simple way is `solo verify-file`. It needs no device:
 
@@ -235,7 +248,7 @@ that the private key is in a Solo key, which device holds it, or when the file w
 ```sh
 solo key challenge-response <CREDENTIAL_ID> <CHALLENGE> [--host <HOST>]
 # HMAC-secret challenge-response using an existing credential
-# CREDENTIAL_ID: hex string from credential create output
+# CREDENTIAL_ID: hex (as printed by credential create) or base64 (as printed by credential ls)
 # CHALLENGE: string to hash
 # --host defaults to "solokeys.dev"
 ```

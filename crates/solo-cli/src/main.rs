@@ -142,7 +142,7 @@ fn refuse_json(cmd: &KeyCommands, json: bool) -> error::Result<()> {
 
 fn sign_file_to_stdio(
     hid: &impl solo_ctaphid::HidDevice,
-    credential_id: &str,
+    credential_id: &[u8],
     host: &str,
     filename: &std::path::Path,
     json: bool,
