@@ -33,7 +33,7 @@ pub enum Commands {
         #[arg(long, short = 'o')]
         output: Option<PathBuf>,
 
-        /// Output results as JSON (for scripting)
+        /// Output results as JSON (for scripting). With --output the private key is written to the file only
         #[arg(long)]
         json: bool,
     },
@@ -54,6 +54,18 @@ pub enum Commands {
 
         /// The file that was signed
         file: PathBuf,
+
+        /// Relying party host that `key sign-file` was used with
+        #[arg(long, default_value = crate::commands::key::SIGN_FILE_RP_ID)]
+        host: String,
+
+        /// Fail unless the signature counter is greater than N. A counter of 0 always fails
+        #[arg(long, value_name = "N")]
+        counter_above: Option<u32>,
+
+        /// Output results as JSON (for scripting)
+        #[arg(long)]
+        json: bool,
     },
 
     /// Sign a firmware HEX file and print JSON with firmware, signature and versions
@@ -192,6 +204,9 @@ pub enum KeyCommands {
         credential_id: String,
         /// File to sign
         filename: PathBuf,
+        /// Relying party host that the credential was made with. The signature has the form of a web login for this host, so use a credential made only for file signing
+        #[arg(long, default_value = crate::commands::key::SIGN_FILE_RP_ID)]
+        host: String,
     },
 
     /// Update firmware
@@ -274,7 +289,7 @@ pub struct ProgramArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ProgramCommands {
-    /// Program via Solo bootloader
+    /// Program via Solo bootloader, then wait for the key to restart (up to --timeout) and show its version
     Bootloader {
         /// Path to firmware JSON file
         firmware: PathBuf,
