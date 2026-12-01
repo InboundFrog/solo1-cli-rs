@@ -12,6 +12,7 @@ use p256::{
 use sha2::{Digest, Sha256};
 use x509_cert::Certificate;
 use x509_cert::der::{Decode, Encode};
+use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 
@@ -43,12 +44,13 @@ pub const KNOWN_FINGERPRINTS: &[(&str, AttestationResult)] = &[
 ];
 
 /// Generate a new ECDSA P-256 key pair.
-/// Returns (`private_key_pem`, `public_key_pem`).
+/// Returns (`private_key_pem`, `public_key_pem`). The private key text is wiped
+/// from memory when it is dropped.
 ///
 /// # Errors
 /// Returns [`Error::Crypto`] if the generated private or public key
 /// cannot be PEM-encoded.
-pub fn generate_keypair() -> Result<(String, String)> {
+pub fn generate_keypair() -> Result<(Zeroizing<String>, String)> {
     let signing_key = SigningKey::generate_from_rng(&mut rand::rng());
     let secret_key = SecretKey::from(*signing_key.as_nonzero_scalar());
     let private_pem = secret_key
@@ -58,7 +60,7 @@ pub fn generate_keypair() -> Result<(String, String)> {
     let public_pem = verifying_key
         .to_public_key_pem(p256::pkcs8::LineEnding::LF)
         .map_err(|e| Error::Crypto(format!("Public key PEM encode error: {e}")))?;
-    Ok((private_pem.to_string(), public_pem))
+    Ok((private_pem, public_pem))
 }
 
 /// Load a signing key from a PEM file path.
@@ -133,8 +135,8 @@ pub enum AttestationResult {
 /// ## What this check does NOT prove
 ///
 /// - **No certificate chain validation.** The attestation certificate is not
-///   verified against a trusted root CA.  Chain validation is a FIDO requirement
-///   for full attestation verification (see CTAP2 §8.1 and `WebAuthn` §6.5.3).
+///   verified against a trusted root CA. In `WebAuthn` §7.1 "Registering a New Credential", step 21, a relying
+///   party checks that the trust path chains up to an acceptable root (see also §6.5.3 "Attestation Types").
 /// - **No validity date check.** An expired attestation certificate will still
 ///   match if its full DER bytes are identical to the known fingerprint.
 /// - **No revocation check.** There is no CRL or OCSP query.
@@ -163,29 +165,25 @@ pub fn check_attestation_fingerprint(cert_der: &[u8]) -> AttestationResult {
 // SPKI fingerprint constants
 // ---------------------------------------------------------------------------
 //
-// TODO(0003): The SPKI fingerprint constants below are placeholders.  They
-// cannot be populated without running the tool against real hardware and
-// extracting the attestation certificate DER bytes, then computing:
+// An SPKI fingerprint is `sha256_hex` of the DER bytes of the certificate's
+// `SubjectPublicKeyInfo` (see `extract_spki_fingerprint`). A value is added
+// here only when it is known. Nothing in the workspace uses these values yet:
+// `check_attestation_fingerprint` compares the full-DER fingerprint.
 //
-//   `sha256_hex(&cert.tbs_certificate.subject_public_key_info.to_der()?)`
-//
-// See docs/reviews/20260414_001/0003-attestation_chain_validation.md for
-// the full migration plan.  Until these constants are populated, SPKI-based
-// matching is NOT used for verification; the existing DER-fingerprint path
-// in `check_attestation_fingerprint` remains the authoritative check.
-//
-// NOT implemented (scope boundary):
-// - CRL or OCSP checking (requires network access)
-// - Full certificate chain validation (no root CA cert is stored in this repo)
-//
-// These are also documented in the issue referenced above.
+// See docs/reviews/20260414_001/0003-attestation_chain_validation.md (TODO(0003)).
 
-pub const SOLO_V3_SPKI_FINGERPRINT: &str = ""; // TODO(0003): populate from hardware
-pub const SOMU_SPKI_FINGERPRINT: &str = ""; // TODO(0003): populate from hardware
-pub const SOLO_SPKI_FINGERPRINT: &str = ""; // TODO(0003): populate from hardware
+/// Solo Tap.
+///
+/// Not checked: no Solo Tap certificate is in the repository, so this value
+/// cannot be recomputed here.
 pub const SOLO_TAP_SPKI_FINGERPRINT: &str = "6b50560fef4c768b6e9a7a7749415a7c01d39842be3e4f7b8e859ba2a4be7049";
-pub const SOLO_HACKER_SPKI_FINGERPRINT: &str = ""; // TODO(0003): populate from hardware
-pub const SOLO_EMULATION_SPKI_FINGERPRINT: &str = ""; // TODO(0003): populate from hardware
+
+/// Solo Hacker: SPKI fingerprint of the default certificate
+/// `HACKER_ATTESTATION_CERT` in `firmware.rs`.
+///
+/// A test computes it from that certificate. A hacker build with its own `--attestation-cert` has a
+/// different value.
+pub const SOLO_HACKER_SPKI_FINGERPRINT: &str = "ac2fb933d680b1f427be5f197856c0ef827b8987d3b5d9546d8030ad8b8e8ac5";
 
 // ---------------------------------------------------------------------------
 // New certificate utility functions
@@ -312,15 +310,16 @@ pub fn websafe_b64_encode(data: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(data)
 }
 
-/// Websafe base64 decoding.
+/// Websafe base64 decoding. Input with or without `=` padding is accepted.
+/// Padding that is too long or in the wrong place is refused.
 ///
 /// # Errors
 /// Returns [`Error::Firmware`] if `s` is not valid websafe base64
-/// (RFC 4648 URL-safe, no padding).
+/// (RFC 4648 URL-safe).
 pub fn websafe_b64_decode(s: &str) -> Result<Vec<u8>> {
     use base64::Engine;
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    URL_SAFE_NO_PAD
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD_INDIFFERENT;
+    URL_SAFE_NO_PAD_INDIFFERENT
         .decode(s)
         .map_err(|e| Error::Firmware(format!("Base64 decode error: {e}")))
 }
@@ -369,6 +368,34 @@ mod tests {
         assert!(!encoded.contains('/'));
         let decoded = websafe_b64_decode(&encoded).unwrap();
         assert_eq!(decoded, data);
+    }
+
+    #[test]
+    fn test_websafe_b64_padded_and_unpadded_agree() {
+        // "Ma" needs one `=`, "M" needs two.
+        assert_eq!(websafe_b64_decode("TWE").unwrap(), b"Ma");
+        assert_eq!(websafe_b64_decode("TWE=").unwrap(), b"Ma");
+        assert_eq!(websafe_b64_decode("TQ").unwrap(), b"M");
+        assert_eq!(websafe_b64_decode("TQ==").unwrap(), b"M");
+    }
+
+    #[test]
+    fn test_websafe_b64_bad_padding_refused() {
+        // Too few `=` for the length is accepted (indifferent), but too many,
+        // `=` in the middle, and `=` after a full group are refused.
+        assert!(websafe_b64_decode("TWE==").is_err());
+        assert!(websafe_b64_decode("TWFu=").is_err());
+        assert!(websafe_b64_decode("TQ=A").is_err());
+        assert!(websafe_b64_decode("T===").is_err());
+        assert!(websafe_b64_decode("=").is_err());
+        // Non-zero trailing bits.
+        assert!(websafe_b64_decode("TR").is_err());
+        assert!(websafe_b64_decode("TR==").is_err());
+    }
+
+    #[test]
+    fn test_websafe_b64_one_pad_where_two_needed() {
+        assert_eq!(websafe_b64_decode("TQ=").unwrap(), b"M");
     }
 
     #[test]
@@ -550,6 +577,17 @@ mod tests {
         assert!(
             msg.contains("not yet valid") || msg.contains("Not yet valid"),
             "Error should mention not-yet-valid, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn hacker_spki_fingerprint_matches_hacker_cert() {
+        use crate::firmware::HACKER_ATTESTATION_CERT;
+        // The cert is the one behind SOLO_HACKER_FINGERPRINT.
+        assert_eq!(sha256_hex(HACKER_ATTESTATION_CERT), SOLO_HACKER_FINGERPRINT);
+        assert_eq!(
+            extract_spki_fingerprint(HACKER_ATTESTATION_CERT).expect("spki extract failed"),
+            SOLO_HACKER_SPKI_FINGERPRINT
         );
     }
 
