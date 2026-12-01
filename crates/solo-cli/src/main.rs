@@ -1,6 +1,6 @@
 use clap::Parser;
 use solo_cli::cli::{AuxCommands, Cli, Commands, CredentialCommands, KeyCommands, ProgramCommands, RngCommands};
-use solo_cli::commands::{aux, key, program, top};
+use solo_cli::commands::{key, program, program_aux, top};
 use solo_cli::device::{Key, Model};
 use solo_cli::error;
 use solo_cli::output;
@@ -12,6 +12,7 @@ fn main() {
 
     // After the logger is set up, so that this warning is not dropped.
     if let Err(e) = ctrlc::set_handler(|| {
+        key::tty::restore_tty();
         eprintln!("\nInterrupted.");
         std::process::exit(130);
     }) {
@@ -42,8 +43,22 @@ fn run(cli: Cli) -> error::Result<()> {
             signature,
             authdata,
             file,
+            host,
+            counter_above,
+            json,
         } => {
-            top::cmd_verify_file(&public_key, signature.as_deref(), authdata.as_deref(), &file)?;
+            top::cmd_verify_file(
+                &public_key,
+                signature.as_deref(),
+                authdata.as_deref(),
+                &file,
+                json,
+                &top::FileChecks {
+                    host: &host,
+                    counter_above,
+                },
+                &mut std::io::stdout().lock(),
+            )?;
         }
 
         Commands::Sign { key, firmware_hex } => {
@@ -83,12 +98,76 @@ fn run(cli: Cli) -> error::Result<()> {
     Ok(())
 }
 
+/// The name of a `key` subcommand that has no JSON output, or `None` if `--json` works with it.
+const fn json_unsupported(cmd: &KeyCommands) -> Option<&'static str> {
+    match cmd {
+        KeyCommands::Rng {
+            command: RngCommands::Raw,
+        } => Some("rng raw"),
+        KeyCommands::Rng {
+            command: RngCommands::Feedkernel,
+        } => Some("rng feedkernel"),
+        KeyCommands::Wink => Some("wink"),
+        KeyCommands::Keyboard { .. } => Some("keyboard"),
+        KeyCommands::Reset => Some("reset"),
+        KeyCommands::ChangePin => Some("change-pin"),
+        KeyCommands::SetPin => Some("set-pin"),
+        KeyCommands::DisableUpdates => Some("disable-updates"),
+        KeyCommands::Update { .. } => Some("update"),
+        KeyCommands::Credential {
+            command: CredentialCommands::Rm { .. },
+        } => Some("credential rm"),
+        KeyCommands::Rng {
+            command: RngCommands::Hexbytes { .. },
+        }
+        | KeyCommands::Credential {
+            command: CredentialCommands::Info | CredentialCommands::Ls | CredentialCommands::Create { .. },
+        }
+        | KeyCommands::ChallengeResponse { .. }
+        | KeyCommands::Verify
+        | KeyCommands::Version
+        | KeyCommands::Ping { .. }
+        | KeyCommands::Probe { .. }
+        | KeyCommands::SignFile { .. } => None,
+    }
+}
+
+fn refuse_json(cmd: &KeyCommands, json: bool) -> error::Result<()> {
+    if json && let Some(name) = json_unsupported(cmd) {
+        return Err(error::SoloError::Usage(format!(
+            "`key {name}` has no JSON output, so `--json` is not accepted with it"
+        )));
+    }
+    Ok(())
+}
+
+fn sign_file_to_stdio(
+    hid: &impl solo_ctaphid::HidDevice,
+    credential_id: &[u8],
+    host: &str,
+    filename: &std::path::Path,
+    json: bool,
+) -> error::Result<()> {
+    key::cmd_sign_file(
+        hid,
+        credential_id,
+        host,
+        filename,
+        json,
+        &mut std::io::stdout().lock(),
+        &mut std::io::stderr().lock(),
+    )
+}
+
 fn run_key_command(
     serial: Option<&str>,
     cmd: KeyCommands,
     json: bool,
     timeout: std::time::Duration,
 ) -> error::Result<()> {
+    // Refuse `--json` first: no device is opened and nothing is sent to a key.
+    refuse_json(&cmd, json)?;
+
     // Every key subcommand talks to a device, so open it once here.
     // Vendor commands depend on the model (Solo 1 and Solo 2 reuse codes), so
     // those arms check the model first. CTAPHID and CTAP2 commands work on any model.
@@ -127,7 +206,7 @@ fn run_key_command(
         }
 
         KeyCommands::Version => match key.model {
-            Model::Solo1 => key::cmd_key_version(hid, json)?,
+            Model::Solo1 => key::cmd_key_version(hid, hid.info().product.as_deref(), json)?,
             Model::Solo2 => key::cmd_key_version_solo2(hid, json)?,
         },
 
@@ -135,9 +214,8 @@ fn run_key_command(
             key::cmd_wink(hid)?;
         }
 
-        KeyCommands::Ping { count, data } => {
-            // Use the data as hex bytes if it is valid hex. Otherwise use its UTF-8 bytes.
-            let ping_data = hex::decode(&data).unwrap_or_else(|_| data.as_bytes().to_vec());
+        KeyCommands::Ping { count, data, hex } => {
+            let ping_data = key::ping_payload(data.as_deref(), hex.as_deref());
             key::cmd_ping(hid, count, &ping_data, json)?;
         }
 
@@ -165,14 +243,15 @@ fn run_key_command(
 
         KeyCommands::Probe { hash_type, filename } => {
             key.require(Model::Solo1, "key probe")?;
-            key::cmd_probe(hid, &hash_type, &filename)?;
+            key::cmd_probe(hid, &hash_type, &filename, json, &mut std::io::stdout().lock())?;
         }
 
         KeyCommands::SignFile {
             credential_id,
             filename,
+            host,
         } => {
-            key::cmd_sign_file(hid, &credential_id, &filename)?;
+            sign_file_to_stdio(hid, &credential_id, &host, &filename, json)?;
         }
 
         KeyCommands::Update { firmware } => {
@@ -211,29 +290,29 @@ fn run_program_command(serial: Option<&str>, cmd: ProgramCommands, timeout: std:
     match cmd {
         ProgramCommands::Bootloader { firmware } => {
             let hid = solo1::open(serial, timeout)?;
-            program::cmd_program_bootloader(&hid, &firmware)?;
+            program::cmd_program_bootloader(hid, &firmware, serial, timeout)?;
         }
 
         ProgramCommands::Dfu { firmware } => {
-            // DFU uses libusb directly, not HID
-            program::cmd_program_dfu(&firmware)?;
+            // DFU uses libusb directly, not HID. `--serial` is the USB serial of the ST DFU device.
+            program::cmd_program_dfu(&firmware, serial)?;
         }
 
         // A device in ST DFU mode is not a HID device, so do not open one.
         ProgramCommands::Aux {
             command: AuxCommands::LeaveDfu,
-        } => aux::cmd_leave_dfu()?,
+        } => program_aux::cmd_leave_dfu(serial)?,
 
         ProgramCommands::Aux { command } => {
             let hid = solo1::open(serial, timeout)?;
             match command {
-                AuxCommands::EnterBootloader => aux::cmd_enter_bootloader(&hid)?,
-                AuxCommands::LeaveBootloader => aux::cmd_leave_bootloader(&hid)?,
-                AuxCommands::EnterDfu => aux::cmd_enter_dfu(&hid)?,
+                AuxCommands::EnterBootloader => program_aux::cmd_enter_bootloader(&hid)?,
+                AuxCommands::LeaveBootloader => program_aux::cmd_leave_bootloader(&hid)?,
+                AuxCommands::EnterDfu => program_aux::cmd_enter_dfu(&hid)?,
                 // Handled above, without a HID device.
                 AuxCommands::LeaveDfu => {}
-                AuxCommands::Reboot => aux::cmd_reboot(&hid)?,
-                AuxCommands::BootloaderVersion => aux::cmd_bootloader_version(&hid)?,
+                AuxCommands::Reboot => program_aux::cmd_reboot(&hid)?,
+                AuxCommands::BootloaderVersion => program_aux::cmd_bootloader_version(&hid)?,
             }
         }
     }
@@ -298,6 +377,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sign_file_host_is_parsed_and_defaults_to_the_sign_file_rp_id() {
+        use clap::Parser;
+        let host = |extra: &[&str]| {
+            let mut args = vec!["solo", "key", "sign-file", "abcd", "f"];
+            args.extend_from_slice(extra);
+            let Commands::Key(k) = Cli::try_parse_from(args).unwrap().command else {
+                panic!("not a key command");
+            };
+            let KeyCommands::SignFile { host, .. } = k.command else {
+                panic!("not sign-file");
+            };
+            host
+        };
+        assert_eq!(host(&["--host", "example.com"]), "example.com");
+        assert_eq!(host(&[]), key::SIGN_FILE_RP_ID);
+    }
+
+    #[test]
+    fn verify_file_host_reaches_the_check() {
+        use clap::Parser;
+        use p256::ecdsa::{DerSignature, SigningKey, signature::Signer};
+        use p256::pkcs8::{EncodePublicKey, LineEnding};
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        let k = SigningKey::from_slice(&[0x42; 32]).unwrap();
+        let file = dir.path().join("f");
+        std::fs::write(&file, b"hello\n").unwrap();
+        let mut auth = Sha256::digest(b"example.com").to_vec();
+        auth.push(0x01);
+        auth.extend_from_slice(&1_u32.to_be_bytes());
+        let sig: DerSignature = k.sign(&[auth.as_slice(), Sha256::digest(b"hello\n").as_slice()].concat());
+        std::fs::write(dir.path().join("f.authdata"), &auth).unwrap();
+        std::fs::write(dir.path().join("f.sig"), sig.as_bytes()).unwrap();
+        let pem = dir.path().join("pub.pem");
+        std::fs::write(&pem, k.verifying_key().to_public_key_pem(LineEnding::LF).unwrap()).unwrap();
+        let (pem, file) = (pem.to_str().unwrap(), file.to_str().unwrap());
+        let run_with = |extra: &[&str]| {
+            let mut args = vec!["solo", "verify-file", "--public-key", pem, file];
+            args.extend_from_slice(extra);
+            run(Cli::try_parse_from(args).unwrap())
+        };
+        run_with(&["--host", "example.com"]).unwrap();
+        let err = run_with(&[]).unwrap_err().to_string();
+        assert!(err.contains("not for the rpId solokeys.dev"), "{err}");
+    }
+
+    #[test]
     fn udp_flag_is_rejected() {
         use clap::Parser;
         assert!(Cli::try_parse_from(["solo", "key", "--udp", "wink"]).is_err());
@@ -308,6 +434,70 @@ mod tests {
     fn genkey_entropy_option_is_rejected() {
         use clap::Parser;
         assert!(Cli::try_parse_from(["solo", "genkey", "--entropy", "x"]).is_err());
+    }
+
+    #[test]
+    fn ping_data_and_hex_conflict() {
+        use clap::Parser;
+        assert!(Cli::try_parse_from(["solo", "key", "ping", "--data", "a", "--hex", "aa"]).is_err());
+        assert!(Cli::try_parse_from(["solo", "key", "ping", "--data", "a"]).is_ok());
+        assert!(Cli::try_parse_from(["solo", "key", "ping", "--hex", "aa"]).is_ok());
+    }
+
+    #[test]
+    fn ping_invalid_hex_is_rejected_by_clap() {
+        use clap::Parser;
+        for bad in ["abc", "zz"] {
+            let e = Cli::try_parse_from(["solo", "key", "ping", "--hex", bad]).unwrap_err();
+            assert_eq!(e.kind(), clap::error::ErrorKind::ValueValidation);
+            assert!(e.to_string().contains("--hex"), "{e}");
+        }
+        assert!(Cli::try_parse_from(["solo", "key", "ping", "--hex", "AbCd"]).is_ok());
+        assert!(Cli::try_parse_from(["solo", "key", "ping", "--hex", "0xab"]).is_err());
+        assert!(Cli::try_parse_from(["solo", "key", "ping", "--hex", "ab cd"]).is_err());
+    }
+
+    #[test]
+    fn json_is_refused_for_key_commands_without_json_output() {
+        use clap::Parser;
+        let name = |args: &[&str]| {
+            let Commands::Key(k) = Cli::try_parse_from(args).unwrap().command else {
+                panic!("not a key command");
+            };
+            json_unsupported(&k.command)
+        };
+        assert_eq!(name(&["solo", "key", "--json", "wink"]), Some("wink"));
+        assert_eq!(name(&["solo", "key", "reset", "--json"]), Some("reset"));
+        assert_eq!(name(&["solo", "key", "set-pin"]), Some("set-pin"));
+        assert_eq!(name(&["solo", "key", "change-pin"]), Some("change-pin"));
+        assert_eq!(name(&["solo", "key", "keyboard", "x"]), Some("keyboard"));
+        assert_eq!(name(&["solo", "key", "update"]), Some("update"));
+        assert_eq!(name(&["solo", "key", "disable-updates"]), Some("disable-updates"));
+        assert_eq!(name(&["solo", "key", "rng", "raw"]), Some("rng raw"));
+        assert_eq!(name(&["solo", "key", "rng", "feedkernel"]), Some("rng feedkernel"));
+        assert_eq!(
+            name(&["solo", "key", "credential", "rm", "--host", "h", "--user", "u"]),
+            Some("credential rm")
+        );
+        assert_eq!(name(&["solo", "key", "version"]), None);
+        assert!(refuse_json(&KeyCommands::Wink, false).is_ok());
+        assert_eq!(name(&["solo", "key", "rng", "hexbytes", "4"]), None);
+        assert_eq!(name(&["solo", "key", "credential", "ls"]), None);
+    }
+
+    /// The check runs before `Key::open`. The serial matches no key, so if the check
+    /// broke, the test would fail with "No device with serial" and touch no real key.
+    #[test]
+    fn run_key_command_refuses_json_before_opening_a_device() {
+        let err = run_key_command(
+            Some("no-such-serial"),
+            KeyCommands::Wink,
+            true,
+            std::time::Duration::from_secs(1),
+        )
+        .unwrap_err();
+        assert!(matches!(err, error::SoloError::Usage(_)), "{err}");
+        assert!(err.to_string().contains("`key wink` has no JSON output"), "{err}");
     }
 
     #[test]
