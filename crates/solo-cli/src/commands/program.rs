@@ -113,12 +113,28 @@ fn program_bootloader_then(
     Ok(())
 }
 
+/// The error for a failed readback after `program dfu`. It says what state the
+/// key is in and what to do, because the flash was already erased and written.
+fn readback_error(e: solo1::Error) -> SoloError {
+    let reason = match e {
+        solo1::Error::Device(m) => m,
+        other => other.to_string(),
+    };
+    SoloError::FirmwareError(format!(
+        "{reason}\nThe flash was erased and written, but the readback did not confirm the firmware. \
+         The key is still in ST DFU mode. Run `solo program dfu` again, and do not run \
+         `solo program aux leave-dfu` until it passes."
+    ))
+}
+
 /// Program via ST DFU (firmware.hex format).
 ///
+/// `serial` is the USB serial of the ST DFU device.
+///
 /// # Errors
-/// Returns an error if the HEX file cannot be parsed, if the DFU device cannot
-/// be opened, or if DFU programming fails.
-pub fn cmd_program_dfu(firmware_hex: &Path) -> Result<()> {
+/// Returns an error if the HEX file cannot be parsed, if no single DFU device
+/// can be chosen or opened, if DFU programming fails, or if the flash read back differs from the firmware.
+pub fn cmd_program_dfu(firmware_hex: &Path, serial: Option<&str>) -> Result<()> {
     use solo1::firmware::parse_hex_file;
 
     println!("Parsing firmware HEX file: {}", firmware_hex.display());
@@ -130,7 +146,7 @@ pub fn cmd_program_dfu(firmware_hex: &Path) -> Result<()> {
     );
 
     println!("Opening ST DFU device (VID=0x0483, PID=0xDF11)...");
-    let dfu = DfuDevice::open()?;
+    let dfu = DfuDevice::open(serial)?;
 
     println!("Programming {} bytes via DFU...", firmware_bytes.len());
     let pb = ProgressBar::new(0);
@@ -145,6 +161,10 @@ pub fn cmd_program_dfu(firmware_hex: &Path) -> Result<()> {
         pb.set_position(u64::try_from(done).unwrap_or(u64::MAX));
     })?;
     pb.finish_with_message("Done");
+
+    println!("Verifying: reading the flash back...");
+    dfu.verify(base_addr, &firmware_bytes).map_err(readback_error)?;
+    println!("Firmware readback verified.");
     println!("DFU programming complete.");
     Ok(())
 }
@@ -233,5 +253,18 @@ mod tests {
             panic!("must not wait after a failed write")
         });
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn test_readback_error_message_reads_well() {
+        let e = readback_error(solo1::Error::Device(
+            "Flash readback differs from the firmware at address 0x08000803: wrote 0x01, read 0x00".into(),
+        ));
+        let shown = format!("Error: {e}");
+        println!("{shown}");
+        assert_eq!(shown.matches("error").count(), 1, "{shown}");
+        assert!(shown.contains("0x08000803"), "{shown}");
+        assert!(shown.contains("Run `solo program dfu` again"), "{shown}");
+        assert!(shown.contains("do not run `solo program aux leave-dfu`"), "{shown}");
     }
 }
