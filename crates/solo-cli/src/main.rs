@@ -7,6 +7,7 @@ use solo_cli::output;
 
 fn main() {
     if let Err(e) = ctrlc::set_handler(|| {
+        key::tty::restore_tty();
         eprintln!("\nInterrupted.");
         std::process::exit(130);
     }) {
@@ -141,7 +142,7 @@ fn refuse_json(cmd: &KeyCommands, json: bool) -> error::Result<()> {
 
 fn sign_file_to_stdio(
     hid: &impl solo_ctaphid::HidDevice,
-    credential_id: &str,
+    credential_id: &[u8],
     host: &str,
     filename: &std::path::Path,
     json: bool,
@@ -204,7 +205,7 @@ fn run_key_command(
         }
 
         KeyCommands::Version => match key.model {
-            Model::Solo1 => key::cmd_key_version(hid, json)?,
+            Model::Solo1 => key::cmd_key_version(hid, hid.info().product.as_deref(), json)?,
             Model::Solo2 => key::cmd_key_version_solo2(hid, json)?,
         },
 
@@ -289,7 +290,7 @@ fn run_program_command(serial: Option<&str>, cmd: ProgramCommands, timeout: std:
     match cmd {
         ProgramCommands::Bootloader { firmware } => {
             let hid = solo1::open(serial, timeout)?;
-            program::cmd_program_bootloader(&hid, &firmware)?;
+            program::cmd_program_bootloader(hid, &firmware, serial, timeout)?;
         }
 
         ProgramCommands::Dfu { firmware } => {
@@ -463,10 +464,17 @@ mod tests {
         assert_eq!(name(&["solo", "key", "credential", "ls"]), None);
     }
 
-    /// The check runs before `Key::open`, so this needs no device.
+    /// The check runs before `Key::open`. The serial matches no key, so if the check
+    /// broke, the test would fail with "No device with serial" and touch no real key.
     #[test]
     fn run_key_command_refuses_json_before_opening_a_device() {
-        let err = run_key_command(None, KeyCommands::Wink, true, std::time::Duration::from_secs(1)).unwrap_err();
+        let err = run_key_command(
+            Some("no-such-serial"),
+            KeyCommands::Wink,
+            true,
+            std::time::Duration::from_secs(1),
+        )
+        .unwrap_err();
         assert!(matches!(err, error::SoloError::Usage(_)), "{err}");
         assert!(err.to_string().contains("`key wink` has no JSON output"), "{err}");
     }
