@@ -1,95 +1,38 @@
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use super::ops::get_device_version;
+use crate::commands::restart::{RECONNECT_INTERVAL, retry_open, wait_for_normal_key};
 use crate::error::{Result, SoloError};
 use solo_ctaphid::HidDevice;
-use solo1::firmware::FirmwareVersion;
+use solo1::firmware::{FirmwareJson, FirmwareVersion};
 
 /// Wait after entering the bootloader, so the old firmware is gone before the first open.
 const RECONNECT_SETTLE: Duration = Duration::from_millis(1500);
 
-/// Pause between attempts to reconnect after entering the bootloader.
-const RECONNECT_INTERVAL: Duration = Duration::from_millis(500);
-
-/// I/O timeout for the version query in each attempt after the update.
-/// The init handshake in `open` has its own fixed 5 second limit.
-const RESTART_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// Call `open` until it succeeds or `total` has passed.
+/// Compare the version the key reports after the restart with the release tag that was written.
 ///
-/// Sleeps `interval` after each failed attempt. Tries at least once. One
-/// attempt can run past `total` by however long that attempt takes.
-///
-/// Each failed attempt that will be tried again is passed to `report` as text.
-/// A message that is the same as the one just before it is not reported again.
-/// The error from the last attempt is not reported. It is returned.
+/// The tag has the same form as the version (`4.1.5`, a leading `v` is allowed). A firmware file
+/// from the user has no version, so `tag` is `None` and nothing is checked. A tag that is not a
+/// version is logged and skipped.
 ///
 /// # Errors
-/// Returns the error of the last attempt when the time is up.
-fn retry_open<T, E: std::fmt::Display>(
-    interval: Duration,
-    total: Duration,
-    mut open: impl FnMut() -> std::result::Result<T, E>,
-    mut report: impl FnMut(&str),
-) -> std::result::Result<T, E> {
-    let start = Instant::now();
-    let mut last_reported = String::new();
-    loop {
-        match open() {
-            Ok(v) => return Ok(v),
-            Err(e) if start.elapsed() >= total => return Err(e),
-            Err(e) => {
-                let message = e.to_string();
-                if message != last_reported {
-                    report(&message);
-                    last_reported = message;
-                }
-                std::thread::sleep(interval);
-            }
+/// Returns an error that names both versions if they differ.
+fn check_restart_version(tag: Option<&str>, reported: &FirmwareVersion) -> Result<()> {
+    let Some(tag) = tag else { return Ok(()) };
+    let expected = match FirmwareVersion::parse(tag) {
+        Ok(v) => v,
+        Err(e) => {
+            log::warn!("Could not compare the firmware version: release tag {tag:?} is not a version ({e}).");
+            return Ok(());
         }
+    };
+    if expected == *reported {
+        return Ok(());
     }
-}
-
-/// Check that the key is a normal key and return the firmware version it reports.
-///
-/// A key whose USB product name contains `Bootloader` is still in the bootloader.
-/// The bootloader also answers the version query, with its own version, so the
-/// product name is the only way to tell, and `query` is not run then.
-/// A missing product name counts as a normal key, so a good update never looks failed.
-fn normal_key_version(
-    product: Option<&str>,
-    query: impl FnOnce() -> Result<FirmwareVersion>,
-) -> Result<FirmwareVersion> {
-    if product.is_some_and(|p| p.contains("Bootloader")) {
-        return Err(SoloError::DeviceError("The key is still in the bootloader".into()));
-    }
-    query()
-}
-
-/// Wait until `try_once` shows a normal key again, for at most `total`.
-///
-/// A failed attempt is expected while the key restarts, so it is only logged at debug level.
-///
-/// # Errors
-/// Returns an error that tells the user to unplug the key and plug it in again, if no
-/// attempt succeeded in time.
-fn wait_for_restart(
-    interval: Duration,
-    total: Duration,
-    try_once: impl FnMut() -> Result<FirmwareVersion>,
-) -> Result<FirmwareVersion> {
-    retry_open(interval, total, try_once, |msg| {
-        log::debug!("The key has not restarted yet: {msg}");
-    })
-    .map_err(|e| {
-        SoloError::FirmwareError(format!(
-            "The firmware was written and the bootloader accepted it, but the key did not answer \
-             as a normal key within {} seconds. Unplug the key, plug it in again, and run \
-             `solo key version`. (Last error: {e})",
-            total.as_secs()
-        ))
-    })
+    Err(SoloError::FirmwareError(format!(
+        "The firmware was written and the key restarted, but it reports version {reported}, not {expected} \
+         (release {tag}). Run `solo key version` and check the key."
+    )))
 }
 
 /// Update the device firmware.
@@ -101,20 +44,19 @@ fn wait_for_restart(
 /// Returns an error if the firmware cannot be loaded from the given file or
 /// downloaded from GitHub, if the release contains no firmware asset, if the
 /// firmware JSON is malformed, if reconnecting in bootloader mode fails, if
-/// selecting the signature fails, if writing the firmware fails, or if the key
-/// does not answer as a normal key again within `timeout` after the write.
+/// selecting the signature fails, if writing the firmware fails, if the key
+/// does not answer as a normal key again within `timeout` after the write, or
+/// if the key restarts with another version than the downloaded release.
 pub fn cmd_update(
     hid: &impl HidDevice,
     firmware_file: Option<&Path>,
     serial: Option<&str>,
     timeout: Duration,
 ) -> Result<()> {
-    use crate::commands::program::{select_signature, write_firmware};
     use crate::github::{download_url, fetch_latest_release};
-    use solo1::crypto::sha256_hex;
-    use solo1::firmware::{FIRMWARE_RELEASES_REPO, FirmwareJson, is_firmware_asset};
-    use solo1::protocol::CMD_ENTER_BOOT;
+    use solo1::firmware::{FIRMWARE_RELEASES_REPO, is_firmware_asset};
 
+    let mut release_tag = None;
     let fw_json = if let Some(path) = firmware_file {
         println!("Loading firmware from {}", path.display());
         FirmwareJson::from_file(path)?
@@ -122,6 +64,7 @@ pub fn cmd_update(
         println!("Fetching latest firmware from GitHub...");
         let release = fetch_latest_release(FIRMWARE_RELEASES_REPO)?;
         println!("Latest release: {}", release.tag_name);
+        release_tag = Some(release.tag_name.clone());
         let asset = release
             .find_asset(is_firmware_asset)
             .ok_or_else(|| SoloError::FirmwareError("No firmware JSON in release".into()))?;
@@ -132,6 +75,37 @@ pub fn cmd_update(
             .map_err(|e| SoloError::FirmwareError(format!("Firmware JSON UTF-8 error: {e}")))?;
         serde_json::from_str(&json_str)?
     };
+
+    run_update(
+        hid,
+        &fw_json,
+        release_tag.as_deref(),
+        RECONNECT_SETTLE,
+        timeout,
+        || solo1::open(serial, timeout),
+        || wait_for_normal_key(serial, timeout),
+    )
+}
+
+/// The steps of the update after the firmware is loaded.
+///
+/// `open` opens the key in bootloader mode and `wait` waits for the restart. They are
+/// arguments so that a test can pass fake devices. `settle` is the pause before the first `open`.
+///
+/// # Errors
+/// The errors of [`cmd_update`] from the bootloader step on.
+fn run_update<B: HidDevice, E: std::fmt::Display + Into<SoloError>>(
+    hid: &impl HidDevice,
+    fw_json: &FirmwareJson,
+    release_tag: Option<&str>,
+    settle: Duration,
+    timeout: Duration,
+    open: impl FnMut() -> std::result::Result<B, E>,
+    wait: impl FnOnce() -> Result<FirmwareVersion>,
+) -> Result<()> {
+    use crate::commands::program::{select_signature, write_firmware};
+    use solo1::crypto::sha256_hex;
+    use solo1::protocol::CMD_ENTER_BOOT;
 
     let (flash_start, firmware_bytes) = fw_json.firmware_binary()?;
     println!("Firmware size: {} bytes", firmware_bytes.len());
@@ -146,16 +120,14 @@ pub fn cmd_update(
     // Reconnect in bootloader mode. The device needs time to re-enumerate; the old firmware
     // has the same VID/PID, so wait before the first open.
     println!("Reconnecting...");
-    std::thread::sleep(RECONNECT_SETTLE);
-    let bl_hid = retry_open(
-        RECONNECT_INTERVAL,
-        timeout,
-        || solo1::open(serial, timeout),
-        |msg| log::warn!("Could not reconnect yet: {msg}. Trying again..."),
-    )?;
+    std::thread::sleep(settle);
+    let bl_hid = retry_open(RECONNECT_INTERVAL, timeout, open, |msg, level| {
+        log::log!(level, "Could not reconnect yet: {msg}. Trying again...");
+    })
+    .map_err(Into::into)?;
 
     // Query bootloader version to select the correct signature.
-    let signature = select_signature(&bl_hid, &fw_json)?;
+    let signature = select_signature(&bl_hid, fw_json)?;
     log::debug!(
         "Using signature ({} bytes): {}",
         signature.len(),
@@ -176,11 +148,9 @@ pub fn cmd_update(
     // get in the way of the next open on some systems.
     drop(bl_hid);
     println!("Waiting for the key to restart...");
-    let version = wait_for_restart(RECONNECT_INTERVAL, timeout, || {
-        let key = solo1::open(serial, RESTART_ATTEMPT_TIMEOUT)?;
-        normal_key_version(key.info().product.as_deref(), || get_device_version(&key))
-    })?;
+    let version = wait()?;
     println!("The key restarted with firmware {version}.");
+    check_restart_version(release_tag, &version)?;
     println!("Firmware update complete!");
     Ok(())
 }
@@ -189,134 +159,151 @@ pub fn cmd_update(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+    use solo_ctaphid::mock::MockDevice;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
-    const TICK: Duration = Duration::from_millis(1);
+    const V415: FirmwareVersion = FirmwareVersion::new(4, 1, 5);
 
-    fn v415() -> FirmwareVersion {
-        FirmwareVersion::new(4, 1, 5)
+    #[test]
+    fn matching_tag_passes() {
+        check_restart_version(Some("4.1.5"), &V415).unwrap();
+        check_restart_version(Some("v4.1.5"), &V415).unwrap();
     }
 
     #[test]
-    fn wait_for_restart_succeeds_after_failures() {
-        let mut calls = 0;
-        let r = wait_for_restart(TICK, Duration::from_secs(5), || {
-            calls += 1;
-            if calls < 3 { Err(SoloError::Timeout) } else { Ok(v415()) }
-        });
-        assert_eq!(r.unwrap(), v415());
-        assert_eq!(calls, 3);
+    fn different_version_is_an_error_naming_both() {
+        let text = check_restart_version(Some("4.1.5"), &FirmwareVersion::new(4, 1, 4))
+            .unwrap_err()
+            .to_string();
+        assert!(text.contains("4.1.4") && text.contains("4.1.5"), "{text}");
+        assert!(text.contains("was written"), "{text}");
     }
 
     #[test]
-    fn wait_for_restart_gives_advice_when_key_never_returns() {
-        let r = wait_for_restart(TICK, Duration::from_millis(20), || Err(SoloError::Timeout));
-        let text = r.unwrap_err().to_string();
-        assert!(text.contains("the bootloader accepted it"), "{text}");
-        assert!(
-            text.contains(&format!("(Last error: {})", SoloError::Timeout)),
-            "{text}"
-        );
-        assert!(
-            text.contains("did not answer as a normal key within 0 seconds"),
-            "{text}"
-        );
-        assert!(
-            text.contains("Unplug the key, plug it in again, and run `solo key version`"),
-            "{text}"
-        );
+    fn unparseable_tag_is_skipped() {
+        check_restart_version(Some("nightly"), &V415).unwrap();
     }
 
     #[test]
-    fn bootloader_is_not_a_normal_key() {
-        let r = normal_key_version(Some("Solo Bootloader 3.0.0"), || {
-            panic!("must not query the bootloader")
-        });
-        assert!(r.is_err());
+    fn user_file_is_not_checked() {
+        check_restart_version(None, &V415).unwrap();
     }
 
-    #[test]
-    fn normal_key_reports_version() {
-        assert_eq!(normal_key_version(Some("Solo 4.1.5"), || Ok(v415())).unwrap(), v415());
-        assert_eq!(normal_key_version(None, || Ok(v415())).unwrap(), v415());
-        assert!(normal_key_version(Some("Solo 4.1.5"), || Err(SoloError::Timeout)).is_err());
+    type Log = Rc<RefCell<Vec<&'static str>>>;
+
+    /// A mock that writes the step of every call, and of its drop, into a shared log.
+    struct Recorder {
+        inner: MockDevice,
+        log: Log,
+        log_drop: bool,
     }
 
-    #[test]
-    fn wait_for_restart_keeps_waiting_while_bootloader() {
-        let mut calls = 0;
-        let r = wait_for_restart(TICK, Duration::from_secs(5), || {
-            calls += 1;
-            let product = if calls < 3 {
-                "Solo Bootloader 3.0.0"
-            } else {
-                "Solo 4.1.5"
+    impl Drop for Recorder {
+        fn drop(&mut self) {
+            if self.log_drop {
+                self.log.borrow_mut().push("close");
+            }
+        }
+    }
+
+    impl HidDevice for Recorder {
+        fn send_recv(&self, cmd: u8, data: &[u8]) -> solo_ctaphid::Result<Vec<u8>> {
+            // The first byte of a bootloader packet is the bootloader command.
+            let step = match (cmd, data.first()) {
+                (solo1::protocol::CMD_BOOT, Some(&solo1::protocol::CMD_VERSION)) => "version",
+                (solo1::protocol::CMD_BOOT, Some(&solo1::protocol::CMD_WRITE)) => "write",
+                (solo1::protocol::CMD_BOOT, Some(&solo1::protocol::CMD_DONE)) => "done",
+                _ => "other",
             };
-            normal_key_version(Some(product), || Ok(v415()))
-        });
-        assert_eq!(r.unwrap(), v415());
-        assert_eq!(calls, 3);
+            self.log.borrow_mut().push(step);
+            self.inner.send_recv(cmd, data)
+        }
+        fn send(&self, cmd: u8, data: &[u8]) -> solo_ctaphid::Result<()> {
+            if cmd == solo1::protocol::CMD_ENTER_BOOT {
+                self.log.borrow_mut().push("enter_boot");
+            }
+            self.inner.send(cmd, data)
+        }
     }
 
-    #[test]
-    fn retry_open_succeeds_after_two_failures() {
-        let mut calls = 0;
-        let mut reports: Vec<String> = Vec::new();
-        let r: std::result::Result<&str, &str> = retry_open(
-            TICK,
-            Duration::from_secs(5),
-            || {
-                calls += 1;
-                if calls < 3 { Err("down") } else { Ok("up") }
+    fn recorder(log: &Log, replies: Vec<solo_ctaphid::Result<Vec<u8>>>, log_drop: bool) -> Recorder {
+        Recorder {
+            inner: MockDevice::new(replies),
+            log: Rc::clone(log),
+            log_drop,
+        }
+    }
+
+    /// Replies for: bootloader version, one write, done. The first byte is the status.
+    fn good_replies() -> Vec<solo_ctaphid::Result<Vec<u8>>> {
+        vec![Ok(vec![0, 3, 0, 0]), Ok(vec![0]), Ok(vec![0])]
+    }
+
+    /// Run the flow with a 10 byte firmware (one write chunk) and no pause.
+    fn run(
+        log: &Log,
+        tag: Option<&str>,
+        open_ok: bool,
+        replies: Vec<solo_ctaphid::Result<Vec<u8>>>,
+        restarted: FirmwareVersion,
+    ) -> Result<()> {
+        let fw = solo1::firmware::create_firmware_json(&[0xAB; 10], &[0x01; 64]);
+        let old_key = recorder(log, vec![], false);
+        let mut bl = open_ok.then(|| recorder(log, replies, true));
+        let open_log = Rc::clone(log);
+        let wait_log = Rc::clone(log);
+        run_update(
+            &old_key,
+            &fw,
+            tag,
+            Duration::ZERO,
+            Duration::ZERO,
+            move || {
+                open_log.borrow_mut().push("open");
+                bl.take().ok_or_else(|| SoloError::DeviceError("no key".into()))
             },
-            |m| reports.push(m.to_owned()),
-        );
-        assert_eq!(r, Ok("up"));
-        assert_eq!(calls, 3);
-        assert_eq!(reports, ["down"]);
-    }
-
-    #[test]
-    fn retry_open_returns_last_error_at_deadline() {
-        let mut calls = 0;
-        let mut reports: Vec<String> = Vec::new();
-        let r: std::result::Result<(), i32> = retry_open(
-            TICK,
-            Duration::from_millis(20),
-            || {
-                calls += 1;
-                Err(calls)
+            move || {
+                wait_log.borrow_mut().push("wait");
+                Ok(restarted)
             },
-            |m| reports.push(m.to_owned()),
-        );
-        assert_eq!(r, Err(calls));
-        assert!(calls > 1);
-        assert_eq!(reports, (1..calls).map(|n| n.to_string()).collect::<Vec<_>>());
+        )
     }
 
     #[test]
-    fn retry_open_reports_changes_only() {
-        let mut errors = ["a", "a", "b", "a"].into_iter();
-        let mut reports: Vec<String> = Vec::new();
-        let r: std::result::Result<&str, &str> = retry_open(
-            TICK,
-            Duration::from_secs(5),
-            || errors.next().map_or(Ok("up"), Err),
-            |m| reports.push(m.to_owned()),
+    fn steps_run_in_order_and_the_key_is_closed_before_the_wait() {
+        let log = Log::default();
+        run(&log, Some("4.1.5"), true, good_replies(), V415).unwrap();
+        assert_eq!(
+            *log.borrow(),
+            ["enter_boot", "open", "version", "write", "done", "close", "wait"]
         );
-        assert_eq!(r, Ok("up"));
-        assert_eq!(reports, ["a", "b", "a"]);
     }
 
     #[test]
-    fn retry_open_immediate_success_reports_nothing() {
-        let mut reports: Vec<String> = Vec::new();
-        let r: std::result::Result<&str, &str> = retry_open(
-            TICK,
-            Duration::from_secs(5),
-            || Ok("up"),
-            |m| reports.push(m.to_owned()),
-        );
-        assert_eq!(r, Ok("up"));
-        assert_eq!(reports, Vec::<String>::new());
+    fn restart_version_is_checked_after_the_wait() {
+        let log = Log::default();
+        let text = run(&log, Some("4.1.5"), true, good_replies(), FirmwareVersion::new(4, 1, 4))
+            .unwrap_err()
+            .to_string();
+        assert!(text.contains("4.1.4") && text.contains("4.1.5"), "{text}");
+        assert_eq!(log.borrow().last(), Some(&"wait"));
+    }
+
+    #[test]
+    fn no_write_and_no_wait_when_the_key_does_not_open() {
+        let log = Log::default();
+        let err = run(&log, None, false, good_replies(), V415).unwrap_err();
+        assert!(err.to_string().contains("no key"), "{err}");
+        assert_eq!(*log.borrow(), ["enter_boot", "open"]);
+    }
+
+    #[test]
+    fn no_wait_when_the_write_fails() {
+        let log = Log::default();
+        // The write is answered with a bootloader error status.
+        let replies = vec![Ok(vec![0, 3, 0, 0]), Ok(vec![1])];
+        run(&log, None, true, replies, V415).unwrap_err();
+        assert!(!log.borrow().contains(&"wait"), "{:?}", log.borrow());
     }
 }
