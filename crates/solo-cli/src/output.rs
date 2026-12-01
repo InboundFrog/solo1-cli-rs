@@ -18,6 +18,9 @@ pub struct CredentialEntry {
     pub rp_id: String,
     pub user_name: String,
     pub credential_id: String, // base64, matching the human display
+    /// PEM text. Absent if the key did not send the public key or it could not be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_key_pem: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -65,6 +68,21 @@ pub struct VersionOutput {
     pub firmware_version: String,
 }
 
+/// Output of `solo key version` for a Solo 1. The `mode` field says which variant it is.
+#[derive(Serialize)]
+#[serde(tag = "mode", rename_all = "lowercase")]
+pub enum Solo1VersionOutput {
+    Normal {
+        firmware_version: String,
+        /// The fourth byte of the answer, when it is 0 or 1. Absent otherwise.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        locked: Option<bool>,
+    },
+    Bootloader {
+        bootloader_version: String,
+    },
+}
+
 #[derive(Serialize)]
 pub struct CliVersionOutput {
     pub name: String,
@@ -72,9 +90,14 @@ pub struct CliVersionOutput {
 }
 
 #[derive(Serialize)]
-pub struct GenKeyOutput {
-    pub private_key: String,
-    pub public_key: String,
+pub struct GenKeyOutput<'a> {
+    /// Left out when the private key went to a file (`--output`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private_key: Option<&'a str>,
+    pub public_key: &'a str,
+    /// The file the private key was written to. Left out without `--output`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private_key_path: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -102,10 +125,45 @@ pub struct PingOutput {
     pub duration_ms: f64,
 }
 
+/// The result of `key sign-file --json`.
+#[derive(Debug, Serialize)]
+pub struct SignFileOutput {
+    pub file_hash: String,      // hex, SHA-256 of the file
+    pub signature: String,      // hex
+    pub signature_file: String, // path of the `.sig` file
+    pub authdata_file: String,  // path of the `.authdata` file
+}
+
+/// The result of `verify-file --json` for a good signature.
+///
+/// A failed check prints nothing to stdout: the error goes to stderr and the exit code is 1. The exit
+/// code is the result, so there is no `valid` field. This differs from `key verify --json`, which
+/// prints a report with `signature_valid: false` and then fails. `check_file_signature` stops at the
+/// first failed check and returns no facts, so there is no report to print.
+#[derive(Debug, Serialize)]
+pub struct VerifyFileOutput {
+    pub rp_id: String,
+    pub user_verified: bool,
+    pub sign_count: u32,
+}
+
+/// The result of `key probe --json`.
+#[derive(Debug, Serialize)]
+pub struct ProbeOutput {
+    pub hash_type: String, // as sent to the key, for example `Ed25519`
+    pub response: String,  // hex, the whole response
+    /// Ed25519 only, when the response is longer than 64 bytes: hex of the first 64 bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    /// Ed25519 only, when the response is longer than 64 bytes: hex of the bytes after the signature.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+}
+
 /// Serialize `value` to pretty JSON and print to stdout.
 ///
 /// # Errors
-/// Returns an error if `value` cannot be serialized to JSON.
+/// Returns an error if `value` cannot be serialized to JSON or if writing to stdout fails.
 pub fn print_json<T: Serialize>(value: &T) -> Result<()> {
     write_json(&mut std::io::stdout().lock(), value)
 }
@@ -155,11 +213,27 @@ mod tests {
                 rp_id: "example.com".into(),
                 user_name: "alice".into(),
                 credential_id: "abc123==".into(),
+                public_key_pem: None,
             }],
         };
         let json = serde_json::to_string(&out).unwrap();
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["credentials"][0]["rp_id"], "example.com");
+        assert!(v["credentials"][0].get("public_key_pem").is_none());
+    }
+
+    #[test]
+    fn credential_entry_with_public_key_serializes_last() {
+        let e = CredentialEntry {
+            rp_id: "example.com".into(),
+            user_name: "alice".into(),
+            credential_id: "abc123==".into(),
+            public_key_pem: Some("PEM\n".into()),
+        };
+        let json = serde_json::to_string(&e).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["public_key_pem"], "PEM\n");
+        assert!(json.find("credential_id").unwrap() < json.find("public_key_pem").unwrap());
     }
 
     #[test]
@@ -278,12 +352,27 @@ mod tests {
     #[test]
     fn gen_key_output_serializes() {
         let out = GenKeyOutput {
-            private_key: "-----BEGIN PRIVATE KEY-----...".into(),
-            public_key: "-----BEGIN PUBLIC KEY-----...".into(),
+            private_key: Some("-----BEGIN PRIVATE KEY-----..."),
+            public_key: "-----BEGIN PUBLIC KEY-----...",
+            private_key_path: None,
         };
         let json = serde_json::to_string(&out).unwrap();
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["private_key"], "-----BEGIN PRIVATE KEY-----...");
         assert_eq!(v["public_key"], "-----BEGIN PUBLIC KEY-----...");
+        assert!(v.get("private_key_path").is_none());
+    }
+
+    #[test]
+    fn gen_key_output_with_path_has_no_private_key() {
+        let out = GenKeyOutput {
+            private_key: None,
+            public_key: "-----BEGIN PUBLIC KEY-----...",
+            private_key_path: Some("k.pem".into()),
+        };
+        let json = serde_json::to_string(&out).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(v.get("private_key").is_none());
+        assert_eq!(v["private_key_path"], "k.pem");
     }
 }

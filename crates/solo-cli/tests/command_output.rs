@@ -117,7 +117,13 @@ fn genkey_into_a_missing_directory_is_an_error() {
     let key = dir.path().join("missing").join("k.pem");
     let r = solo(&["genkey", "-o", path(&key)]);
     assert_eq!(r.stdout, "");
-    assert_eq!(r.stderr, "Error: I/O error: No such file or directory (os error 2)\n");
+    assert_eq!(
+        r.stderr,
+        format!(
+            "Error: I/O error: {}: No such file or directory (os error 2)\n",
+            key.display()
+        )
+    );
     assert_eq!(r.code, Some(1));
 }
 
