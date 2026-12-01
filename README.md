@@ -71,9 +71,16 @@ Global options:
 | `--timeout <SECS>` | Timeout in seconds for device responses (default: 30)        |
 
 The `--json` flag works on commands that print structured output: `version`, `genkey`,
-`ls` and all `key` subcommands. `sign` always prints JSON. `mergehex`, `monitor` and
-`program` print no structured output. `sign`, `mergehex`, `monitor`, `program` and
-`verify-file` have no `--json` flag.
+`ls`, `verify-file` and these `key` subcommands: `rng hexbytes`, `challenge-response`, `verify`,
+`version`, `ping`, `probe`, `sign-file`, `credential info`, `credential ls` and `credential create`.
+`sign` always prints JSON. `mergehex`, `monitor` and `program` print no structured output.
+`sign`, `mergehex`, `monitor` and `program` have no `--json` flag.
+The other `key` subcommands accept `--json` only to refuse it: they stop with an error before
+they open a device. These are `rng raw`, `rng feedkernel`, `wink`, `keyboard`, `reset`,
+`change-pin`, `set-pin`, `disable-updates`, `update` and `credential rm`.
+`key sign-file` prints the button prompt and the "Saving" lines to stderr. Its stdout holds the
+hash line and the signature, or with `--json` only the JSON object (the hash line then goes to
+stderr).
 `key ping` prints one JSON object per line (one line for each ping).
 
 ---
@@ -95,7 +102,7 @@ solo ls [--json]                        # List connected Solo devices
 ### Key commands (`solo key [--serial <SN>]`)
 
 ```sh
-solo key version                           # Get firmware version
+solo key version                           # Firmware version and locked flag (bootloader version in bootloader mode)
 solo key wink                              # Blink LED
 solo key ping [--count N] [--data TEXT | --hex HEX]  # Ping and measure RTT (TEXT is sent as text, HEX as bytes; default: hex deadbeef; N default 1)
 solo key rng hexbytes <N>                  # Print N random bytes as hex
@@ -108,46 +115,95 @@ solo key change-pin                        # Change existing PIN
 solo key disable-updates                   # Permanently disable firmware updates
 solo key keyboard <DATA>                   # Program keyboard sequence (max 64 bytes)
 solo key probe <HASH_TYPE> <FILE>          # Calculate hash on device (sha256|sha512|rsa2048|ed25519, file <=6144 bytes)
-solo key sign-file <CREDENTIAL_ID> <FILE>  # Sign file with resident credential (ID is hex); writes FILE.sig and FILE.authdata
+solo key sign-file <CREDENTIAL_ID> <FILE> [--host <HOST>]
+                                           # Sign file with resident credential (ID is hex or base64); writes FILE.sig and FILE.authdata
 solo key update [--firmware FILE.json]     # Update firmware (downloads latest if omitted)
 ```
+
+#### PIN and Unicode form (NFC)
+
+Unicode can write some characters in more than one way. For example, "é" can be one
+character or an "e" followed by a combining accent. NFC is the form that uses the one-character
+version where there is one.
+
+The tool puts every PIN into NFC before it uses it, as CTAP 2.1 (section 6.5.1) requires. This
+happens in `set-pin`, `change-pin` (old and new PIN), `credential ls`, `credential rm`,
+`credential create` and `verify`. If this changes what you typed, the tool prints a
+warning to stderr (`[warning] ...`), also without `--verbose`. For a new PIN (`set-pin`, `change-pin`):
+
+> The new PIN was converted to Unicode NFC form. Tools that do not do this may reject it when it is typed the same way, and the key counts each failed attempt.
+
+For an existing PIN (all of the commands above that ask for one):
+
+> The PIN was converted to Unicode NFC form before use. If it was set in another form (for example by another tool or an older version of this one), the key will reject it and count a failed attempt.
+
+A PIN with ASCII characters only is never changed.
+
+If you use the same key with other tools, use an ASCII PIN. Other tools may send the
+PIN exactly as typed, without NFC. (Chromium, libfido2 and python-fido2 did this when
+their source was read for #131; this was not checked again.) Then a non-ASCII PIN that
+is not in NFC is sent as different bytes by this tool and by those tools, so the key
+rejects it in one of them and counts a failed attempt.
 
 #### Credential management
 
 ```sh
 solo key credential info                # Get credential slot info
 solo key credential ls                  # List resident credentials
-solo key credential rm <ID>             # Remove credential by base64 ID
+solo key credential rm <ID>             # Remove credential by ID (hex or base64)
 solo key credential rm --host <HOST> --user <USER>
                                          # Remove credential by relying party and username
 solo key credential create --host <HOST> --user <USER> [--prompt <TEXT>] [--public-key-out <FILE>]
                                          # Create FIDO2 credential with hmac-secret
 ```
 
+Credential IDs: `credential create` prints the credential ID as hex. `credential ls` prints it as base64. Every
+command that takes a credential ID (`challenge-response`, `sign-file`, `credential rm`) accepts both
+forms. A text of only hex digits (0-9, a-f, A-F) with an even length is read as hex. Anything else
+is read as base64, in the standard or the URL-safe alphabet, with or without `=` padding. A
+base64 ID that is made only of hex digits and has an even length would be read as hex. The ID that
+`credential ls` prints ends in `==`, so it is never read as hex.
+
 `credential create` prints the credential ID. With `--public-key-out <FILE>`, it also writes the
 public key of the new credential to FILE as PEM text. With `--json`, the JSON object has the extra
-field `public_key_pem`. `solo` does not give the key of a credential that already exists, so save it
-when you create the credential. You need it to check the signatures of `sign-file`. If the key
+field `public_key_pem`. You need the key to check the signatures of `sign-file`. If the key
 cannot be read, the error text holds the credential ID. If the file cannot be written, the error
 text holds the PEM text.
 
+`credential ls` does not print public keys in text mode. With `--json`, each entry has the field
+`public_key_pem` (PEM text) when the security key sends the public key of the credential. If it sends
+none, or sends one that cannot be read, the field is left out. A key that cannot be read also gives
+a warning on stderr. To save the key of an existing credential, run `credential ls` with `--json` and
+write the field to a file.
+
 #### Sign a file and check the signature
 
-`sign-file` works only with a credential made with `--host solokeys.dev`. It sends the SHA-256 hash
-of the file to the key. The key does not sign this hash alone. It signs the authenticator data
-followed by the hash (ES256, as in the CTAP2 specification). `sign-file` writes two files next to
-the input file, and overwrites them if they exist:
+`sign-file` needs a credential that was made for the same host. The default host is `solokeys.dev`.
+Use `--host <HOST>` for a credential that was made with another host. The signature has the form of
+a WebAuthn assertion for that host, so use a credential that you make only for file signing.
+
+```sh
+solo key credential create --host solokeys.dev --user me --public-key-out pub.pem
+solo key sign-file <CREDENTIAL_ID> FILE
+solo key sign-file <CREDENTIAL_ID> FILE --host example.com   # for a credential made with --host example.com
+```
+
+`sign-file` sends the SHA-256 hash of the file to the key. The key does not sign this hash alone. It
+signs the authenticator data followed by the hash (ES256, as in the CTAP2 specification).
+`sign-file` writes two files next to the input file, and overwrites them if they exist:
 
 - `FILE.sig`: the signature.
 - `FILE.authdata`: the authenticator data that was signed.
 
 To check the signature, you need the file, `FILE.sig`, `FILE.authdata` and the public key of the
-credential. Get the public key with `credential create --public-key-out pub.pem`.
+credential. Get the public key with `credential create --public-key-out pub.pem`, or from
+`credential ls --json`.
 
 The simple way is `solo verify-file`. It needs no device:
 
 ```sh
 solo verify-file --public-key pub.pem FILE
+solo verify-file --public-key pub.pem FILE --host example.com   # if you signed with --host example.com
 ```
 
 It reads `FILE.sig` and `FILE.authdata` by default. Use `--signature` and `--authdata` for other
@@ -155,14 +211,26 @@ names. The check passes only if all of these are true:
 
 - The public key file is a P-256 public key in PEM text.
 - The authenticator data has at least 37 bytes.
-- The authenticator data is for the rpId `solokeys.dev`, the rpId that `sign-file` uses.
+- The authenticator data is for the rpId given with `--host` (default `solokeys.dev`). Use the same
+  host as with `sign-file`. The error names the host that was expected.
 - The user-present flag is set.
 - The signature is a valid DER ECDSA signature by that public key over the authenticator data
   followed by the SHA-256 hash of the file.
+- Only with `--counter-above N`: the signature counter is greater than `N`. Use it to check that a
+  new signature is newer than the last one you saw. A counter of 0 never passes, because 0 is not
+  greater than any `N`. Some authenticators always send 0, as WebAuthn allows for a key without a
+  counter. In the Solo 1 firmware source (4.1.5) the counter is one counter for all credentials. It
+  is not 0, and it goes up by a random step of 1 to 16 with each signature. Not checked on a device.
+  The tool keeps no state: your script must save the last counter. A gap between two counters is
+  normal, so the check shows only that a signature is newer than `N`.
 
 If a check fails, the command says which one and exits with a non-zero code. If all pass, it prints
-that the signature is good, the rpId, whether the user-verified flag is set, and the signature
-counter.
+that the signature is good, the rpId (the `--host` value), whether the user-verified flag is set,
+and the signature counter. With `--json` it prints one JSON object with `rp_id`, `user_verified` and
+`sign_count`. The exit code is the result, so there is no `valid` field. If a check fails, stdout is
+empty and the error goes to stderr. This differs from `key verify --json`, which prints a report
+with `signature_valid: false` and then fails. `verify-file` stops at the first failed check and has
+no facts to report.
 
 As a second way, you can run this OpenSSL command in bash or zsh. It checks only the signature, not
 the rpId or the flags:
@@ -175,12 +243,30 @@ A good result from `verify-file` shows that the holder of the private key of the
 the hash of this file, and that the user-present flag is set in the signed data. It does not show
 that the private key is in a Solo key, which device holds it, or when the file was signed.
 
+`sign-file` uses the CTAP2 getAssertion command. It puts the SHA-256 hash of the file in the place
+of the `clientDataHash`. A WebAuthn login for the same rpId has the same form: the key signs the
+authenticator data followed by the hash of the client data JSON. Nothing in the signed bytes says
+"file signature". So `verify-file` cannot tell a file signature from a WebAuthn login of the same
+credential. For this reason:
+
+- Make a credential only for file signing, as in the example above. Do not use it to log in to a
+  web site.
+- Do not sign a file from an untrusted source with a credential that is also used for logins. A file
+  that holds a client data JSON text gets a signature that a web site for that rpId could take as a
+  login.
+
+This is not the `sign-file` of the Python tool (solo1-cli). From its source, not tried on a key: it
+sends the hash with the command number `0x50`, takes the credential ID as base64, and writes only a
+`.sig` file. Here the credential ID is hex or base64 and two files are written. The Solo 1
+firmware 4.1.5 source has no command `0x50`. getAssertion is a standard CTAP2 command, so it works
+with this firmware. So a `.sig` file from this tool is not the output of the Python tool.
+
 #### Challenge-response
 
 ```sh
 solo key challenge-response <CREDENTIAL_ID> <CHALLENGE> [--host <HOST>]
 # HMAC-secret challenge-response using an existing credential
-# CREDENTIAL_ID: hex string from credential create output
+# CREDENTIAL_ID: hex (as printed by credential create) or base64 (as printed by credential ls)
 # CHALLENGE: string to hash
 # --host defaults to "solokeys.dev"
 ```
@@ -188,7 +274,8 @@ solo key challenge-response <CREDENTIAL_ID> <CHALLENGE> [--host <HOST>]
 ### Programming commands (`solo program [--serial <SN>]`)
 
 ```sh
-# Flash firmware via Solo bootloader (device must be in bootloader mode)
+# Flash firmware via Solo bootloader (device must be in bootloader mode).
+# Then waits up to --timeout seconds for the key to restart and prints its firmware version.
 solo program bootloader <firmware.json>
 
 # Flash firmware via ST DFU
@@ -207,6 +294,8 @@ solo program aux bootloader-version
 
 ```sh
 # Generate ECDSA P-256 keypair (PEM)
+# With --json and -o, the private key goes to the file only. The JSON has
+# public_key and private_key_path. With --json and no -o, the JSON has private_key too.
 solo genkey [-o OUTPUT] [--json]
 
 # Sign firmware HEX file, output JSON {firmware, signature, versions}
@@ -218,6 +307,13 @@ solo mergehex -o OUTPUT [--attestation-key FILE] [--attestation-cert FILE] INPUT
 # Monitor serial output
 solo monitor <PORT>
 ```
+
+On Linux and macOS, `genkey -o` and `mergehex --attestation-key` first write the key to a
+hidden file `.solo-<pid>.tmp` in the output directory and then rename it. If the command is
+killed, or the machine stops, before the rename, that file stays. It holds the private key
+or part of it (mode 0600). List it with `ls -a <output directory>` and remove it when no
+other `solo` command is running. Until you remove it, a later run that gets the same
+process id fails with "File exists".
 
 ---
 
