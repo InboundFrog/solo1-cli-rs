@@ -2,7 +2,21 @@ use crate::error::{Result, SoloError};
 use solo_ctaphid::HidDevice;
 use zeroize::Zeroizing;
 
+/// Tell whether a key with this USB product name is in the bootloader.
+///
+/// The bootloader also answers the version query, with its own version, so the
+/// product name is the only way to tell. A missing product name counts as a
+/// normal key.
+#[must_use]
+pub fn is_bootloader(product: Option<&str>) -> bool {
+    product.is_some_and(|p| p.contains("Bootloader"))
+}
+
 /// Prompt for the device PIN without echoing it, rejecting an empty entry.
+///
+/// The PIN is wiped when the returned value is dropped, but not from all memory:
+/// `rpassword` leaves unwiped copies while it reads the text. See the note at the top
+/// of `pin.rs` for the details.
 ///
 /// Add retry logic, PIN caching or a minimum PIN length here. This is the one place to do it.
 ///
@@ -10,7 +24,7 @@ use zeroize::Zeroizing;
 /// Returns [`SoloError::IoError`] if the PIN prompt fails, or
 /// [`SoloError::ProtocolError`] if the entered PIN is empty.
 pub fn prompt_pin() -> Result<Zeroizing<String>> {
-    let pin = Zeroizing::new(rpassword::prompt_password("Enter PIN: ").map_err(SoloError::IoError)?);
+    let pin = super::tty::prompt_secret("Enter PIN: ")?;
     if pin.is_empty() {
         return Err(SoloError::ProtocolError("PIN is required".into()));
     }
