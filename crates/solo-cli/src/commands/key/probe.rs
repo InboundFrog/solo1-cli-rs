@@ -61,7 +61,7 @@ pub fn cmd_probe(
     if json {
         return write_json(out, &probe_output(hash_type_str, &response));
     }
-    writeln!(out, "{result_hex}")?;
+    outln!(out, "{result_hex}");
 
     if hash_type_str == "Ed25519" {
         // The first 64 bytes are the signature (128 hex characters). The rest is the content.
@@ -69,11 +69,11 @@ pub fn cmd_probe(
             let content = response
                 .get(64..)
                 .ok_or_else(|| SoloError::ProtocolError("Probe response too short".into()))?;
-            writeln!(out, "content: {content:?}")?;
+            outln!(out, "content: {content:?}");
             let sig_hex = result_hex
                 .get(..128.min(result_hex.len()))
                 .unwrap_or(result_hex.as_str());
-            writeln!(out, "signature: {sig_hex}")?;
+            outln!(out, "signature: {sig_hex}");
         }
     }
 
@@ -160,7 +160,7 @@ pub fn cmd_sign_file(
     if json {
         writeln!(err, "{hash_line}")?;
     } else {
-        writeln!(out, "{hash_line}")?;
+        outln!(out, "{hash_line}");
     }
     writeln!(err, "Please press the button on your Solo key")?;
 
@@ -268,7 +268,7 @@ fn check_ga_response(
     if json {
         write_json(out, &sign_file_output(file_hash, &signature, filename))?;
     } else {
-        writeln!(out, "{}", hex::encode(&signature))?;
+        outln!(out, "{}", hex::encode(&signature));
     }
 
     Ok(())
