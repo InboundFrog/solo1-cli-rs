@@ -111,6 +111,9 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
         with:
           toolchain: "1.99"
+          # An explicit toolchain is installed with the minimal profile, so ask
+          # for clippy here (rust-toolchain.toml is not used then).
+          components: clippy
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo build --workspace --all-targets --locked
