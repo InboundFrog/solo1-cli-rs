@@ -18,15 +18,30 @@ pub const DFU_UPLOAD: u8 = 0x02;
 pub const DFU_GETSTATUS: u8 = 0x03;
 pub const DFU_CLRSTATUS: u8 = 0x04;
 
-// DFU states
+// DFU states used by the code and its tests.
+//
+// All DFU 1.1 device states (`bState` in the `DFU_GETSTATUS` reply), kept as a
+// record of the protocol:
+//
+// | Value | State                  |
+// |-------|------------------------|
+// | 0x00  | appIDLE                |
+// | 0x01  | appDETACH              |
+// | 0x02  | dfuIDLE                |
+// | 0x03  | dfuDNLOAD-SYNC         |
+// | 0x04  | dfuDNBUSY              |
+// | 0x05  | dfuDNLOAD-IDLE         |
+// | 0x06  | dfuMANIFEST-SYNC       |
+// | 0x07  | dfuMANIFEST            |
+// | 0x08  | dfuMANIFEST-WAIT-RESET |
+// | 0x09  | dfuUPLOAD-IDLE         |
+// | 0x0A  | dfuERROR               |
 pub const DFU_STATE_IDLE: u8 = 0x02;
-pub const DFU_STATE_DOWNLOAD_IDLE: u8 = 0x05;
 pub const DFU_STATE_BUSY: u8 = 0x04;
-pub const DFU_STATE_DOWNLOAD_SYNC: u8 = 0x03;
+pub const DFU_STATE_DOWNLOAD_IDLE: u8 = 0x05;
+pub const DFU_STATE_MANIFEST_SYNC: u8 = 0x06;
 pub const DFU_STATE_UPLOAD_IDLE: u8 = 0x09;
 pub const DFU_STATE_ERROR: u8 = 0x0A;
-pub const DFU_STATE_MANIFEST_SYNC: u8 = 0x06;
-pub const DFU_STATE_MANIFEST: u8 = 0x07;
 
 /// Longest single sleep between status polls. The device reports its own poll
 /// time (up to 24 bits of milliseconds), so a bad value must not stall us.
@@ -106,26 +121,82 @@ fn poll_sleep(poll_timeout_ms: u32) -> Duration {
     Duration::from_millis(u64::from(poll_timeout_ms)).min(DFU_MAX_POLL_SLEEP)
 }
 
-/// Open the DFU device via libusb.
+/// Choose one device from `candidates`, a list of (device, USB serial number).
+///
+/// With `serial`, only a device with that serial number is chosen. Without it,
+/// there must be exactly one device. A device whose serial could not be read
+/// has the error and never matches a `serial`. The error is shown in the
+/// messages, for example a missing permission.
+///
+/// # Errors
+/// Returns an error if the list is empty, if no device has the requested
+/// serial number, if several devices have it, or if there are several devices
+/// and no `serial`.
+fn select_device<T, E: std::fmt::Display>(
+    candidates: Vec<(T, std::result::Result<String, E>)>,
+    serial: Option<&str>,
+) -> Result<T> {
+    const NONE: &str = "No ST DFU device found (0483:df11)";
+    let count = candidates.len();
+    let listed = candidates
+        .iter()
+        .map(|(_, s)| {
+            s.as_ref()
+                .map_or_else(|e| format!("unknown serial ({e})"), Clone::clone)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let Some(wanted) = serial else {
+        let mut it = candidates.into_iter();
+        return match (it.next(), it.next()) {
+            (None, _) => Err(Error::Device(NONE.into())),
+            (Some((device, _)), None) => Ok(device),
+            (Some(_), Some(_)) => Err(Error::Device(format!(
+                "{count} ST DFU devices found ({listed}). Use --serial <serial> to choose one."
+            ))),
+        };
+    };
+    let mut matching = candidates
+        .into_iter()
+        .filter(|(_, s)| s.as_deref().ok() == Some(wanted));
+    match (matching.next(), matching.next()) {
+        (Some((device, _)), None) => Ok(device),
+        (Some(_), Some(_)) => Err(Error::Device(format!(
+            "More than one ST DFU device has the serial {wanted}"
+        ))),
+        (None, _) if count == 0 => Err(Error::Device(NONE.into())),
+        (None, _) => Err(Error::Device(format!(
+            "No ST DFU device with serial {wanted} (found: {listed})"
+        ))),
+    }
+}
+
+/// Open the ST DFU device via libusb. Every USB device with the ids of the ST
+/// ROM bootloader (0483:df11) is a candidate, not only a Solo key. See
+/// `select_device` for how one is chosen.
+///
+/// The serial number of each candidate is read by opening it. If that fails
+/// (for example no permission), the error is kept and shown in the messages.
 ///
 /// # Errors
 /// Returns an error if the libusb context cannot be created, the device list
-/// cannot be read, opening the device fails, or no ST DFU device (PID 0xDF11)
-/// is present. Devices whose descriptor cannot be read are skipped.
-pub fn open_dfu_device() -> Result<DeviceHandle<Context>> {
+/// cannot be read, no device is chosen (none, no match for `serial`, or
+/// several without `serial`), or opening the chosen device fails. Devices
+/// whose descriptor cannot be read are skipped.
+pub fn open_dfu_device(serial: Option<&str>) -> Result<DeviceHandle<Context>> {
     let context = Context::new()?;
-    let devices = context.devices()?;
-    for device in devices.iter() {
+    let mut candidates = Vec::new();
+    for device in context.devices()?.iter() {
         // A device we cannot read is not ours. Skip it and keep scanning.
         let Ok(desc) = device.device_descriptor() else {
             continue;
         };
         if desc.vendor_id() == SOLO_VID && desc.product_id() == SOLO_DFU_PID {
-            let handle = device.open()?;
-            return Ok(handle);
+            let usb_serial = device.open().and_then(|h| h.read_serial_number_string_ascii(&desc));
+            candidates.push((device, usb_serial));
         }
     }
-    Err(Error::Device("No ST DFU device found (PID 0xDF11)".into()))
+    Ok(select_device(candidates, serial)?.open()?)
 }
 
 /// The USB control transfers the DFU logic needs. The real implementation
@@ -192,6 +263,24 @@ fn addr_to_block(address: u32) -> Result<u16> {
         .checked_add(2)
         .ok_or_else(|| Error::Protocol("DFU block number overflow".into()))?;
     u16::try_from(block).map_err(|_| Error::Protocol(format!("DFU address 0x{address:08X} is beyond the block range")))
+}
+
+/// The DFU block of page number `index` when the first page is `first_block`.
+fn page_block(first_block: u16, index: usize) -> Result<u16> {
+    u16::try_from(index)
+        .ok()
+        .and_then(|i| first_block.checked_add(i))
+        .ok_or_else(|| Error::Protocol("DFU block number overflow".into()))
+}
+
+/// Index of the first byte where `got` differs from `expected`. If `got` is a
+/// shorter copy of `expected`, this is the index where `got` ends.
+fn first_difference(expected: &[u8], got: &[u8]) -> Option<usize> {
+    expected
+        .iter()
+        .zip(got)
+        .position(|(a, b)| a != b)
+        .or_else(|| (got.len() < expected.len()).then_some(got.len()))
 }
 
 /// Set the boot options that leave-dfu needs: nBOOT0 on, nSWBOOT0 off.
@@ -344,15 +433,42 @@ impl<T: Transport> Dfu<T> {
         }
 
         for (index, chunk) in firmware.chunks(chunk_size).enumerate() {
-            let block = u16::try_from(index)
-                .ok()
-                .and_then(|i| first_block.checked_add(i))
-                .ok_or_else(|| Error::Protocol("DFU block number overflow".into()))?;
+            let block = page_block(first_block, index)?;
             // Pad the last page with the erased-flash value.
             let mut page = chunk.to_vec();
             page.resize(chunk_size, 0xFF);
             self.write_page(block, &page)?;
             on_progress(index.saturating_add(1), total_chunks);
+        }
+        Ok(())
+    }
+
+    /// Read the flash back, page by page from `address`, and compare it with
+    /// `firmware`. Fails at the first byte that differs.
+    ///
+    /// The whole image is compared, also a last page that is only partly
+    /// filled. Only the bytes of the image are compared. The 0xFF padding that
+    /// `program` adds to the last page is not.
+    fn verify(&self, address: u32, firmware: &[u8]) -> Result<()> {
+        let first_block = addr_to_block(address)?;
+        let chunk_size =
+            usize::try_from(DFU_CHUNK_SIZE).map_err(|_| Error::Protocol("DFU chunk size overflow".into()))?;
+        for (index, chunk) in firmware.chunks(chunk_size).enumerate() {
+            let got = self.read_block(page_block(first_block, index)?, chunk_size)?;
+            if let Some(pos) = first_difference(chunk, &got) {
+                let bad_address = index
+                    .checked_mul(chunk_size)
+                    .and_then(|offset| offset.checked_add(pos))
+                    .and_then(|offset| u32::try_from(offset).ok())
+                    .and_then(|offset| address.checked_add(offset))
+                    .ok_or_else(|| Error::Protocol("DFU address overflow".into()))?;
+                let show = |b: Option<&u8>| b.map_or_else(|| "no data".to_string(), |b| format!("0x{b:02X}"));
+                return Err(Error::Device(format!(
+                    "Flash readback differs from the firmware at address 0x{bad_address:08X}: wrote {}, read {}",
+                    show(chunk.get(pos)),
+                    show(got.get(pos)),
+                )));
+            }
         }
         Ok(())
     }
@@ -365,12 +481,18 @@ impl<T: Transport> Dfu<T> {
         Ok(())
     }
 
+    /// Read up to `len` bytes from a DFU block. The device may send fewer.
+    fn read_block(&self, block: u16, len: usize) -> Result<Vec<u8>> {
+        self.ensure_state(&[DFU_STATE_IDLE, DFU_STATE_UPLOAD_IDLE], "reading memory")?;
+        let mut buf = vec![0u8; len];
+        let n = self.io.control_in(DFU_UPLOAD, block, &mut buf)?;
+        buf.truncate(n);
+        Ok(buf)
+    }
+
     /// Read `OPTION_BYTES_LEN` bytes at the current address pointer.
     fn read_at_pointer(&self) -> Result<Vec<u8>> {
-        self.ensure_state(&[DFU_STATE_IDLE, DFU_STATE_UPLOAD_IDLE], "reading memory")?;
-        let mut buf = [0u8; OPTION_BYTES_LEN];
-        let n = self.io.control_in(DFU_UPLOAD, BLOCK_AT_POINTER, &mut buf)?;
-        Ok(buf.get(..n).unwrap_or_default().to_vec())
+        self.read_block(BLOCK_AT_POINTER, OPTION_BYTES_LEN)
     }
 
     /// Write 16 bytes at the current address pointer. The device may reset
@@ -442,14 +564,17 @@ pub struct DfuDevice {
 
 impl DfuDevice {
     /// Open the ST DFU device, claim its interface and select the alternate
-    /// setting used for flash. Clears a leftover error state.
+    /// setting used for flash. Clears a leftover error state. With `serial`,
+    /// only the device with that USB serial number is used. Without it, there
+    /// must be exactly one ST DFU device.
     ///
     /// # Errors
-    /// Returns an error if no ST DFU device is found, the device cannot be
+    /// Returns an error if no ST DFU device is chosen (none found, no match
+    /// for `serial`, or several found without `serial`), the device cannot be
     /// opened, the DFU interface cannot be claimed, the alternate setting
     /// cannot be selected, or the status cannot be read.
-    pub fn open() -> Result<Self> {
-        let handle = open_dfu_device()?;
+    pub fn open(serial: Option<&str>) -> Result<Self> {
+        let handle = open_dfu_device(serial)?;
         handle.claim_interface(DFU_INTERFACE).map_err(Error::Usb)?;
         handle
             .set_alternate_setting(DFU_INTERFACE, DFU_ALT)
@@ -471,6 +596,17 @@ impl DfuDevice {
     /// arithmetic overflows.
     pub fn program(&self, address: u32, firmware: &[u8], on_progress: impl FnMut(usize, usize)) -> Result<()> {
         self.dfu.program(address, firmware, on_progress)
+    }
+
+    /// Read the flash back from `address` and compare it with `firmware`. Call
+    /// it after `program` with the same address and firmware.
+    ///
+    /// # Errors
+    /// Returns an error naming the first address that differs, if a read
+    /// returns fewer bytes than the firmware has there, if the address is not
+    /// valid, a USB transfer fails, or the device is in the wrong state.
+    pub fn verify(&self, address: u32, firmware: &[u8]) -> Result<()> {
+        self.dfu.verify(address, firmware)
     }
 
     /// Set the boot options and make the device leave ST DFU mode, as the
@@ -503,6 +639,187 @@ mod tests {
         clippy::cast_possible_truncation
     )]
     use super::*;
+
+    /// Script for `verify`: per page, a state check and the page read.
+    fn verify_script(pages: &[Vec<u8>]) -> Vec<Result<Vec<u8>>> {
+        pages.iter().flat_map(|p| [st(DFU_STATE_IDLE), Ok(p.clone())]).collect()
+    }
+
+    /// 2058 bytes: one full page and a last page with 10 bytes.
+    fn two_page_image() -> Vec<u8> {
+        (0..2058u32).map(|i| (i % 251) as u8).collect()
+    }
+
+    /// What a device returns for `image`: full pages, the last one padded with 0xFF.
+    fn readback(image: &[u8]) -> Vec<Vec<u8>> {
+        image
+            .chunks(2048)
+            .map(|c| {
+                let mut p = c.to_vec();
+                p.resize(2048, 0xFF);
+                p
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_verify_passes_on_a_good_readback_and_reads_each_page() {
+        let image = two_page_image();
+        let fake = Fake::with_ins(verify_script(&readback(&image)));
+        let dfu = Dfu::new(fake);
+        dfu.verify(FLASH_BASE, &image).unwrap();
+        let reads: Vec<_> = dfu
+            .io
+            .log()
+            .into_iter()
+            .filter(|x| matches!(x, Xfer::In { request, .. } if *request == DFU_UPLOAD))
+            .collect();
+        let upload = |value| Xfer::In {
+            request: DFU_UPLOAD,
+            value,
+            len: 2048,
+        };
+        assert_eq!(reads, [upload(2), upload(3)]);
+    }
+
+    #[test]
+    fn test_verify_names_the_first_address_that_differs() {
+        let image = two_page_image();
+        let mut pages = readback(&image);
+        pages[1][3] ^= 0x01; // address FLASH_BASE + 2048 + 3
+        pages[0][5] ^= 0x01; // page 0 is read first, so this lower address is the one reported
+        let err = Dfu::new(Fake::with_ins(verify_script(&pages)))
+            .verify(FLASH_BASE, &image)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("0x08000005"), "{err}");
+
+        let mut pages = readback(&image);
+        pages[1][3] ^= 0x01;
+        let err = Dfu::new(Fake::with_ins(verify_script(&pages)))
+            .verify(FLASH_BASE, &image)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("0x08000803"), "{err}");
+    }
+
+    #[test]
+    fn test_verify_starts_at_the_given_address() {
+        let image = vec![0xAA; 16];
+        let mut page = readback(&image);
+        page[0][0] = 0x00;
+        let err = Dfu::new(Fake::with_ins(verify_script(&page)))
+            .verify(FLASH_BASE + 0x1000, &image)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("0x08001000"), "{err}");
+
+        // A good readback from this address reads block 4, not block 2.
+        let dfu = Dfu::new(Fake::with_ins(verify_script(&readback(&image))));
+        dfu.verify(FLASH_BASE + 0x1000, &image).unwrap();
+        assert!(dfu.io.log().contains(&Xfer::In {
+            request: DFU_UPLOAD,
+            value: 4,
+            len: 2048
+        }));
+    }
+
+    #[test]
+    fn test_verify_after_program_clears_download_idle_first() {
+        let image = vec![0xAA; 16];
+        let mut ins = vec![st(DFU_STATE_DOWNLOAD_IDLE), st(DFU_STATE_IDLE)];
+        ins.extend(readback(&image).into_iter().map(Ok));
+        let dfu = Dfu::new(Fake::with_ins(ins));
+        dfu.verify(FLASH_BASE, &image).unwrap();
+        assert_eq!(
+            dfu.io.log(),
+            vec![
+                get_status_xfer(),
+                clrstatus(),
+                clrstatus(),
+                get_status_xfer(),
+                Xfer::In {
+                    request: DFU_UPLOAD,
+                    value: 2,
+                    len: 2048
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn test_verify_ignores_the_padding_of_the_last_page() {
+        let image = two_page_image();
+        let mut pages = readback(&image);
+        pages[1][10] = 0x00; // first byte after the image
+        Dfu::new(Fake::with_ins(verify_script(&pages)))
+            .verify(FLASH_BASE, &image)
+            .unwrap();
+    }
+
+    #[test]
+    fn test_verify_fails_on_a_short_read() {
+        let image = two_page_image();
+        let mut pages = readback(&image);
+        pages[1].truncate(4); // image needs 10 bytes here
+        let err = Dfu::new(Fake::with_ins(verify_script(&pages)))
+            .verify(FLASH_BASE, &image)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("0x08000804") && err.contains("no data"), "{err}");
+    }
+
+    #[test]
+    fn test_verify_rejects_bad_address_before_any_transfer() {
+        let dfu = Dfu::new(Fake::default());
+        assert!(dfu.verify(FLASH_BASE + 1, &[1]).is_err());
+        assert_eq!(dfu.io.log().len(), 0);
+    }
+
+    type Cand = (u8, std::result::Result<String, &'static str>);
+
+    fn named(id: u8, serial: &str) -> Cand {
+        (id, Ok(serial.into()))
+    }
+
+    fn unreadable(id: u8) -> Cand {
+        (id, Err("no access"))
+    }
+
+    #[test]
+    fn test_select_device_by_count_without_serial() {
+        let none: Vec<Cand> = vec![];
+        let msg = select_device(none, None).unwrap_err().to_string();
+        assert!(msg.contains("No ST DFU device found"), "{msg}");
+        assert_eq!(select_device(vec![named(7, "A")], None).unwrap(), 7);
+        // One device whose serial cannot be read is still the only one.
+        assert_eq!(select_device(vec![unreadable(7)], None).unwrap(), 7);
+        let msg = select_device(vec![named(1, "A"), unreadable(2)], None)
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("2 ST DFU devices") && msg.contains("--serial"), "{msg}");
+        assert!(msg.contains('A') && msg.contains("unknown serial (no access)"), "{msg}");
+    }
+
+    #[test]
+    fn test_select_device_with_serial() {
+        assert_eq!(select_device(vec![named(1, "A"), named(2, "B")], Some("B")).unwrap(), 2);
+        assert_eq!(select_device(vec![named(1, "A")], Some("A")).unwrap(), 1);
+        // No match: an error, also when there is only one device.
+        let msg = select_device(vec![named(1, "A")], Some("B")).unwrap_err().to_string();
+        assert!(msg.contains("serial B") && msg.contains('A'), "{msg}");
+        // A device whose serial cannot be read never matches, and its error is shown.
+        let msg = select_device(vec![unreadable(1)], Some("A")).unwrap_err().to_string();
+        assert!(msg.contains("unknown serial (no access)"), "{msg}");
+        let none: Vec<Cand> = vec![];
+        let msg = select_device(none, Some("A")).unwrap_err().to_string();
+        assert!(msg.contains("No ST DFU device found"), "{msg}");
+        // The same serial twice is not unique.
+        let msg = select_device(vec![named(1, "A"), named(2, "A")], Some("A"))
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("More than one"), "{msg}");
+    }
 
     #[test]
     fn test_dfu_status_parse() {
