@@ -238,14 +238,12 @@ fn prepare_hmac_secret_input_with_scalar(
 ///   9. Print output as hex
 ///
 /// # Errors
-/// Returns an error if `credential_id` is not valid hex, if key agreement or
-/// the getAssertion request fails, if the response is malformed (missing or
-/// short authData, the extensions-data flag is unset, or the hmac-secret
-/// output is missing or too short), or if decrypting the hmac-secret output
-/// fails.
+/// Returns an error if key agreement or the getAssertion request fails, if the response is
+/// malformed (missing or short authData, the extensions-data flag is unset, or the hmac-secret
+/// output is missing or too short), or if decrypting the hmac-secret output fails.
 pub fn cmd_challenge_response(
     hid: &impl HidDevice,
-    credential_id: &str,
+    credential_id: &[u8],
     challenge: &str,
     host: &str,
     json: bool,
@@ -253,8 +251,7 @@ pub fn cmd_challenge_response(
     use ciborium::value::Value;
     use sha2::Digest as _;
 
-    // Decode the hex credential ID.
-    let cred_id_bytes = hex::decode(credential_id).map_err(SoloError::InvalidHex)?;
+    let cred_id_bytes = credential_id.to_vec();
 
     // ── Steps 1–6: getKeyAgreement → prepare hmac-secret extension input ─────
     let dev_pub_key = solo_ctap2::get_key_agreement(hid)?;
@@ -363,6 +360,9 @@ mod tests {
         let x = point.x().unwrap().to_vec();
         let y = point.y().unwrap().to_vec();
         vec![
+            (Value::Integer(1u64.into()), Value::Integer(2u64.into())), // kty: EC2
+            (Value::Integer(3u64.into()), Value::Integer((-7i64).into())), // alg: ES256
+            (Value::Integer((-1i64).into()), Value::Integer(1u64.into())), // crv: P-256
             (Value::Integer((-2i64).into()), Value::Bytes(x)),
             (Value::Integer((-3i64).into()), Value::Bytes(y)),
         ]
