@@ -29,9 +29,10 @@ struct AttestationData {
 /// Key 0x03 of that map is `attStmt`, which must contain an `x5c` array
 /// whose first element is the leaf certificate as a byte string.
 ///
-/// Per `WebAuthn` §8.2 the packed attestation `alg` must be -7 (ES256); any
-/// other algorithm is an error because Solo keys only attest with ES256 and
-/// this code cannot verify anything else.
+/// In the packed format (`WebAuthn` §8.2), `alg` names the algorithm of the
+/// attestation key. The spec does not fix it to -7. This code accepts only -7
+/// (ES256) and returns an error for any other value or a missing `alg`, because Solo keys only
+/// attest with ES256 and this code cannot verify anything else.
 fn extract_attestation(response: &[u8]) -> Result<AttestationData> {
     use ciborium::value::Value;
 
@@ -205,16 +206,16 @@ pub fn cmd_verify(hid: &impl HidDevice, json: bool) -> Result<()> {
         return outcome;
     }
 
-    println!("Attestation certificate SHA-256: {fingerprint}");
-    println!("Attestation certificate SPKI:    {spki_fingerprint}");
+    outln!("Attestation certificate SHA-256: {fingerprint}");
+    outln!("Attestation certificate SPKI:    {spki_fingerprint}");
     if cert_expired {
-        println!(
+        outln!(
             "WARNING: Attestation certificate has expired. \
              The device may still be genuine but the certificate is no longer valid."
         );
     }
     if !signature_valid {
-        println!(
+        outln!(
             "FAILED: Attestation signature is invalid. The device did not prove \
              possession of the attestation key matching its certificate; \
              it may be counterfeit."
@@ -223,13 +224,13 @@ pub fn cmd_verify(hid: &impl HidDevice, json: bool) -> Result<()> {
     }
     match result {
         AttestationResult::GenuineConsumer(name) => {
-            println!("OK: Genuine SoloKeys device: {name}");
+            outln!("OK: Genuine SoloKeys device: {name}");
         }
         AttestationResult::DeveloperDevice(name) => {
-            println!("WARNING: Developer/non-production device: {name}. Not a genuine consumer key.");
+            outln!("WARNING: Developer/non-production device: {name}. Not a genuine consumer key.");
         }
         AttestationResult::Unknown => {
-            println!("FAILED: Could not verify device authenticity. Certificate fingerprint not recognised.");
+            outln!("FAILED: Could not verify device authenticity. Certificate fingerprint not recognised.");
         }
     }
 

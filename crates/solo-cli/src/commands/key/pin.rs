@@ -1,7 +1,19 @@
+//! PIN prompts for `set-pin` and `change-pin`.
+//!
+//! Limit: every PIN read by `rpassword::prompt_password` is put into a `Zeroizing`
+//! wrapper, so the final buffer is wiped. But `rpassword` 7.5.5 pushes the typed
+//! characters one at a time into a `String`. When that `String` grows, its text can
+//! move to a new block, and the old block is freed without being wiped. So the PIN
+//! is not guaranteed to be wiped from all memory. The terminal and the kernel also
+//! hold the typed PIN, and no program can wipe those.
+//!
+//! `rpassword` 7.5.5 also puts the UTF-8 bytes of each non-ASCII character in a heap
+//! `Vec` (`utf8_buf` in `src/utf8.rs`) that is never wiped.
+
+use super::tty::prompt_secret;
 use crate::error::{Result, SoloError};
 use solo_ctap2::cbor::{cbor_bytes, cbor_int, int_map};
 use solo_ctaphid::HidDevice;
-use zeroize::Zeroizing;
 
 /// Change the existing PIN (prompts for old and new PIN).
 ///
@@ -19,9 +31,9 @@ use zeroize::Zeroizing;
 /// match, if the new PIN is too short, too long or ends in a zero byte, if key agreement or
 /// encryption fails, or if the changePin command is rejected by the device.
 pub fn cmd_change_pin(hid: &impl HidDevice) -> Result<()> {
-    let old_pin = Zeroizing::new(rpassword::prompt_password("Current PIN: ").map_err(SoloError::IoError)?);
-    let new_pin = Zeroizing::new(rpassword::prompt_password("New PIN: ").map_err(SoloError::IoError)?);
-    let confirm_pin = Zeroizing::new(rpassword::prompt_password("Confirm new PIN: ").map_err(SoloError::IoError)?);
+    let old_pin = prompt_secret("Current PIN: ")?;
+    let new_pin = prompt_secret("New PIN: ")?;
+    let confirm_pin = prompt_secret("Confirm new PIN: ")?;
 
     if !solo_ctap2::pins_equal_nfc(&new_pin, &confirm_pin)? {
         return Err(SoloError::ProtocolError("PINs do not match".into()));
@@ -49,9 +61,9 @@ pub fn cmd_change_pin(hid: &impl HidDevice) -> Result<()> {
 
     // authenticatorClientPIN (0x06)
     let change_pin_response = solo_ctap2::ctap2_call(hid, 0x06, &change_pin_cbor)?;
-    solo_ctap2::check_ctap_status(&change_pin_response, "changePin")?;
+    solo_ctap2::check_ctap_status(&change_pin_response, "changePIN")?;
 
-    println!("PIN changed successfully.");
+    outln!("PIN changed successfully.");
     Ok(())
 }
 
@@ -70,8 +82,8 @@ pub fn cmd_change_pin(hid: &impl HidDevice) -> Result<()> {
 /// match, if the PIN is too short, too long or ends in a zero byte, if key
 /// agreement or encryption fails, or if the setPin command is rejected by the device.
 pub fn cmd_set_pin(hid: &impl HidDevice) -> Result<()> {
-    let new_pin = Zeroizing::new(rpassword::prompt_password("New PIN: ").map_err(SoloError::IoError)?);
-    let confirm_pin = Zeroizing::new(rpassword::prompt_password("Confirm PIN: ").map_err(SoloError::IoError)?);
+    let new_pin = prompt_secret("New PIN: ")?;
+    let confirm_pin = prompt_secret("Confirm PIN: ")?;
 
     if !solo_ctap2::pins_equal_nfc(&new_pin, &confirm_pin)? {
         return Err(SoloError::ProtocolError("PINs do not match".into()));
@@ -94,8 +106,8 @@ pub fn cmd_set_pin(hid: &impl HidDevice) -> Result<()> {
 
     // authenticatorClientPIN (0x06)
     let set_pin_response = solo_ctap2::ctap2_call(hid, 0x06, &set_pin_cbor)?;
-    solo_ctap2::check_ctap_status(&set_pin_response, "setPin")?;
+    solo_ctap2::check_ctap_status(&set_pin_response, "setPIN")?;
 
-    println!("PIN set successfully.");
+    outln!("PIN set successfully.");
     Ok(())
 }

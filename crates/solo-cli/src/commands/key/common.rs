@@ -14,13 +14,17 @@ pub fn is_bootloader(product: Option<&str>) -> bool {
 
 /// Prompt for the device PIN without echoing it, rejecting an empty entry.
 ///
+/// The PIN is wiped when the returned value is dropped, but not from all memory:
+/// `rpassword` leaves unwiped copies while it reads the text. See the note at the top
+/// of `pin.rs` for the details.
+///
 /// Add retry logic, PIN caching or a minimum PIN length here. This is the one place to do it.
 ///
 /// # Errors
 /// Returns [`SoloError::IoError`] if the PIN prompt fails, or
 /// [`SoloError::ProtocolError`] if the entered PIN is empty.
 pub fn prompt_pin() -> Result<Zeroizing<String>> {
-    let pin = Zeroizing::new(rpassword::prompt_password("Enter PIN: ").map_err(SoloError::IoError)?);
+    let pin = super::tty::prompt_secret("Enter PIN: ")?;
     if pin.is_empty() {
         return Err(SoloError::ProtocolError("PIN is required".into()));
     }
@@ -36,7 +40,7 @@ pub fn prompt_and_get_pin_token(hid: &impl HidDevice) -> Result<Vec<u8>> {
     Ok(solo_ctap2::get_pin_token(hid, &prompt_pin()?)?)
 }
 
-/// Print `prompt` to stderr and require the user to type exactly "yes" to continue.
+/// Print `prompt` and require the user to type exactly "yes" to continue.
 ///
 /// Returns `Ok(true)` if the user typed "yes" (trimmed), `Ok(false)` for any
 /// other input, and `Err` only on I/O failure.
