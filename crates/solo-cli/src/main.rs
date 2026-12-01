@@ -3,25 +3,46 @@ use solo_cli::cli::{AuxCommands, Cli, Commands, CredentialCommands, KeyCommands,
 use solo_cli::commands::{key, program, program_aux, top};
 use solo_cli::device::{Key, Model};
 use solo_cli::error;
+use solo_cli::outln;
 use solo_cli::output;
 
 fn main() {
+    let cli = Cli::parse();
+
+    solo_cli::logger::init(cli.verbose);
+
+    // After the logger is set up, so that this warning is not dropped.
     if let Err(e) = ctrlc::set_handler(|| {
         key::tty::restore_tty();
         eprintln!("\nInterrupted.");
         std::process::exit(130);
     }) {
-        eprintln!("Warning: failed to set Ctrl-C handler: {e}");
+        log::warn!("failed to set Ctrl-C handler: {e}");
     }
 
-    let cli = Cli::parse();
+    let code = finish(run(cli));
+    if code != 0 {
+        std::process::exit(code);
+    }
+}
 
-    solo_cli::logger::init(cli.verbose);
+/// Exit code of a command that stopped because stdout was closed: 128 plus
+/// SIGPIPE (13), which is what a shell shows for a process killed by SIGPIPE.
+/// It is not 0, because the command may have stopped before it finished its work.
+const EXIT_STDOUT_CLOSED: i32 = 141;
 
-    let result = run(cli);
-    if let Err(e) = result {
-        eprintln!("Error: {e}");
-        std::process::exit(1);
+/// Prints the error, if any, and returns the exit code.
+///
+/// A broken pipe on stdout ends quietly. A `BrokenPipe` from any other I/O is an
+/// ordinary error.
+fn finish(result: error::Result<()>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(error::SoloError::Stdout(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => EXIT_STDOUT_CLOSED,
+        Err(e) => {
+            eprintln!("Error: {e}");
+            1
+        }
     }
 }
 
@@ -172,6 +193,7 @@ fn run_key_command(
     // those arms check the model first. CTAPHID and CTAP2 commands work on any model.
     let key = Key::open(serial, timeout)?;
     let hid = &key.hid;
+    let out = std::io::stdout();
     match cmd {
         KeyCommands::Rng { command } => match command {
             RngCommands::Hexbytes { num } => {
@@ -179,7 +201,7 @@ fn run_key_command(
                 if json {
                     output::print_json(&output::RngOutput { bytes: hex })?;
                 } else {
-                    println!("{hex}");
+                    outln!("{hex}");
                 }
             }
             RngCommands::Raw => {
@@ -205,8 +227,8 @@ fn run_key_command(
         }
 
         KeyCommands::Version => match key.model {
-            Model::Solo1 => key::cmd_key_version(hid, hid.info().product.as_deref(), json)?,
-            Model::Solo2 => key::cmd_key_version_solo2(hid, json)?,
+            Model::Solo1 => key::cmd_key_version(hid, hid.info().product.as_deref(), json, out)?,
+            Model::Solo2 => key::cmd_key_version_solo2(hid, json, out)?,
         },
 
         KeyCommands::Wink => {
@@ -215,7 +237,7 @@ fn run_key_command(
 
         KeyCommands::Ping { count, data, hex } => {
             let ping_data = key::ping_payload(data.as_deref(), hex.as_deref());
-            key::cmd_ping(hid, count, &ping_data, json)?;
+            key::cmd_ping(hid, count, &ping_data, json, out)?;
         }
 
         KeyCommands::Keyboard { data } => {
@@ -260,7 +282,7 @@ fn run_key_command(
 
         KeyCommands::Credential { command } => match command {
             CredentialCommands::Info => {
-                key::credential::cmd_credential_info(hid, json)?;
+                key::credential::cmd_credential_info(hid, json, out)?;
             }
             CredentialCommands::Ls => {
                 key::credential::cmd_credential_ls(hid, json)?;
@@ -278,7 +300,7 @@ fn run_key_command(
                 prompt,
                 public_key_out,
             } => {
-                key::cmd_make_credential(hid, &host, &user, &prompt, json, public_key_out.as_deref())?;
+                key::cmd_make_credential(hid, &host, &user, &prompt, json, public_key_out.as_deref(), out)?;
             }
         },
     }
@@ -319,8 +341,8 @@ fn run_program_command(serial: Option<&str>, cmd: ProgramCommands, timeout: std:
 }
 
 fn run_monitor(port: &str) -> error::Result<()> {
-    println!("Monitoring serial port {port} at 115200 baud...");
-    println!("Press Ctrl+C to stop.");
+    outln!("Monitoring serial port {port} at 115200 baud...");
+    outln!("Press Ctrl+C to stop.");
 
     let port = serialport::new(port, 115_200)
         .timeout(std::time::Duration::from_millis(100))
@@ -374,6 +396,25 @@ mod tests {
         clippy::cast_possible_truncation
     )]
     use super::*;
+
+    #[test]
+    fn closed_stdout_ends_quietly_with_141() {
+        let e = error::SoloError::Stdout(std::io::ErrorKind::BrokenPipe.into());
+        assert_eq!(finish(Err(e)), 141);
+    }
+
+    #[test]
+    fn broken_pipe_from_other_io_is_an_error() {
+        let e = error::SoloError::IoError(std::io::ErrorKind::BrokenPipe.into());
+        assert_eq!(finish(Err(e)), 1);
+    }
+
+    #[test]
+    fn other_stdout_error_is_an_error() {
+        let e = error::SoloError::Stdout(std::io::ErrorKind::StorageFull.into());
+        assert_eq!(finish(Err(e)), 1);
+        assert_eq!(finish(Ok(())), 0);
+    }
 
     #[test]
     fn sign_file_host_is_parsed_and_defaults_to_the_sign_file_rp_id() {

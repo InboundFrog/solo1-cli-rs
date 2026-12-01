@@ -26,7 +26,7 @@ pub fn cmd_version(json: bool) -> Result<()> {
         };
         return print_json(&out);
     }
-    println!("solo1-cli-rs {}", env!("CARGO_PKG_VERSION"));
+    outln!("solo1-cli-rs {}", env!("CARGO_PKG_VERSION"));
     Ok(())
 }
 
@@ -67,7 +67,7 @@ pub fn cmd_genkey(output: Option<&Path>, json: bool) -> Result<()> {
         write_private_key(out_path, &priv_pem)?;
         eprintln!("Private key written to {}", out_path.display());
     } else {
-        print!("{}", priv_pem.as_str());
+        out!("{}", priv_pem.as_str());
     }
 
     eprintln!("Public key:\n{pub_pem}");
@@ -206,7 +206,7 @@ pub fn cmd_sign(key_path: &Path, firmware_hex: &Path) -> Result<()> {
     let sig_v2 = sign_firmware(&signing_key, &bytes_v2)?;
 
     let fw_json = create_firmware_json_versioned(firmware_hex, &sig_v1, &sig_v2)?;
-    println!("{}", fw_json.to_json()?);
+    outln!("{}", fw_json.to_json()?);
     Ok(())
 }
 
@@ -346,10 +346,10 @@ pub fn cmd_verify_file(
     if json {
         return write_json(out, &verify_file_output(&facts, checks.host));
     }
-    writeln!(out, "The signature is good.")?;
-    writeln!(out, "rpId: {}", checks.host)?;
-    writeln!(out, "User verified: {}", if facts.user_verified { "yes" } else { "no" })?;
-    writeln!(out, "Signature counter: {}", facts.sign_count)?;
+    outln!(out, "The signature is good.");
+    outln!(out, "rpId: {}", checks.host);
+    outln!(out, "User verified: {}", if facts.user_verified { "yes" } else { "no" });
+    outln!(out, "Signature counter: {}", facts.sign_count);
     Ok(())
 }
 
@@ -376,7 +376,7 @@ pub fn cmd_mergehex(
         std::fs::write(output, text.as_bytes())
             .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", output.display())))?;
     }
-    println!("Merged {} files into {}", inputs.len(), output.display());
+    outln!("Merged {} files into {}", inputs.len(), output.display());
     Ok(())
 }
 
@@ -407,11 +407,11 @@ pub fn cmd_ls(json: bool) -> Result<()> {
     }
 
     if devices.is_empty() {
-        println!("No Solo devices found.");
+        outln!("No Solo devices found.");
     } else {
-        println!("Found {} Solo device(s):", devices.len());
+        outln!("Found {} Solo device(s):", devices.len());
         for (model, dev) in &devices {
-            println!(
+            outln!(
                 "  Model: {}  Path: {}  Serial: {}  Product: {}",
                 model,
                 dev.path,

@@ -41,7 +41,7 @@ pub fn write_firmware(
     })?;
     pb.finish_with_message("written");
 
-    println!("{finalize_msg}");
+    outln!("{finalize_msg}");
     bootloader::finish_firmware(hid, signature)?;
     Ok(())
 }
@@ -53,9 +53,10 @@ pub fn write_firmware(
 /// constraint, or a signature that is not valid websafe base64).
 pub fn select_signature(hid: &impl HidDevice, fw: &FirmwareJson) -> Result<Vec<u8>> {
     let version = firmware::read_bootloader_version(hid);
-    match &version {
-        Some(v) => println!("Bootloader version: {v}"),
-        None => println!("Could not read bootloader version; using default signature."),
+    if let Some(v) = &version {
+        outln!("Bootloader version: {v}");
+    } else {
+        outln!("Could not read bootloader version; using default signature.");
     }
     Ok(fw.signature_for_bootloader(version.as_ref())?)
 }
@@ -90,8 +91,8 @@ fn program_bootloader_then(
     let fw = FirmwareJson::from_file(firmware_json)?;
     let (flash_start, firmware_bytes) = fw.firmware_binary()?;
 
-    println!("Firmware size: {} bytes", firmware_bytes.len());
-    println!("Flash start:   0x{flash_start:08X}");
+    outln!("Firmware size: {} bytes", firmware_bytes.len());
+    outln!("Flash start:   0x{flash_start:08X}");
     log::debug!("Firmware SHA256: {}", hex::encode(Sha256::digest(&firmware_bytes)));
 
     // Read the bootloader version before writing. The version decides which
@@ -106,10 +107,10 @@ fn program_bootloader_then(
     // CMD_DONE only means the bootloader accepted the image. The key still has to restart.
     // An open handle to the old device is of no use and may get in the way of the next open.
     drop(hid);
-    println!("Waiting for the key to restart...");
+    outln!("Waiting for the key to restart...");
     let version = wait()?;
-    println!("The key restarted with firmware {version}.");
-    println!("Done.");
+    outln!("The key restarted with firmware {version}.");
+    outln!("Done.");
     Ok(())
 }
 
@@ -137,18 +138,18 @@ fn readback_error(e: solo1::Error) -> SoloError {
 pub fn cmd_program_dfu(firmware_hex: &Path, serial: Option<&str>) -> Result<()> {
     use solo1::firmware::parse_hex_file;
 
-    println!("Parsing firmware HEX file: {}", firmware_hex.display());
+    outln!("Parsing firmware HEX file: {}", firmware_hex.display());
     let (base_addr, firmware_bytes) = parse_hex_file(firmware_hex)?;
-    println!(
+    outln!(
         "Base address: 0x{:08X}, size: {} bytes",
         base_addr,
         firmware_bytes.len()
     );
 
-    println!("Opening ST DFU device (VID=0x0483, PID=0xDF11)...");
+    outln!("Opening ST DFU device (VID=0x0483, PID=0xDF11)...");
     let dfu = DfuDevice::open(serial)?;
 
-    println!("Programming {} bytes via DFU...", firmware_bytes.len());
+    outln!("Programming {} bytes via DFU...", firmware_bytes.len());
     let pb = ProgressBar::new(0);
     pb.set_style(
         ProgressStyle::default_bar()
@@ -162,10 +163,10 @@ pub fn cmd_program_dfu(firmware_hex: &Path, serial: Option<&str>) -> Result<()> 
     })?;
     pb.finish_with_message("Done");
 
-    println!("Verifying: reading the flash back...");
+    outln!("Verifying: reading the flash back...");
     dfu.verify(base_addr, &firmware_bytes).map_err(readback_error)?;
-    println!("Firmware readback verified.");
-    println!("DFU programming complete.");
+    outln!("Firmware readback verified.");
+    outln!("DFU programming complete.");
     Ok(())
 }
 
