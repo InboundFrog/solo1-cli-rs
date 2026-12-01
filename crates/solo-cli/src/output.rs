@@ -90,11 +90,11 @@ pub struct CliVersionOutput {
 }
 
 #[derive(Serialize)]
-pub struct GenKeyOutput {
+pub struct GenKeyOutput<'a> {
     /// Left out when the private key went to a file (`--output`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub private_key: Option<String>,
-    pub public_key: String,
+    pub private_key: Option<&'a str>,
+    pub public_key: &'a str,
     /// The file the private key was written to. Left out without `--output`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub private_key_path: Option<String>,
@@ -354,8 +354,8 @@ mod tests {
     #[test]
     fn gen_key_output_serializes() {
         let out = GenKeyOutput {
-            private_key: Some("-----BEGIN PRIVATE KEY-----...".into()),
-            public_key: "-----BEGIN PUBLIC KEY-----...".into(),
+            private_key: Some("-----BEGIN PRIVATE KEY-----..."),
+            public_key: "-----BEGIN PUBLIC KEY-----...",
             private_key_path: None,
         };
         let json = serde_json::to_string(&out).unwrap();
@@ -369,7 +369,7 @@ mod tests {
     fn gen_key_output_with_path_has_no_private_key() {
         let out = GenKeyOutput {
             private_key: None,
-            public_key: "-----BEGIN PUBLIC KEY-----...".into(),
+            public_key: "-----BEGIN PUBLIC KEY-----...",
             private_key_path: Some("k.pem".into()),
         };
         let json = serde_json::to_string(&out).unwrap();
