@@ -1,6 +1,6 @@
 use clap::Parser;
 use solo_cli::cli::{AuxCommands, Cli, Commands, CredentialCommands, KeyCommands, ProgramCommands, RngCommands};
-use solo_cli::commands::{aux, key, program, top};
+use solo_cli::commands::{key, program, program_aux, top};
 use solo_cli::device::{Key, Model};
 use solo_cli::error;
 use solo_cli::output;
@@ -300,18 +300,18 @@ fn run_program_command(serial: Option<&str>, cmd: ProgramCommands, timeout: std:
         // A device in ST DFU mode is not a HID device, so do not open one.
         ProgramCommands::Aux {
             command: AuxCommands::LeaveDfu,
-        } => aux::cmd_leave_dfu(serial)?,
+        } => program_aux::cmd_leave_dfu(serial)?,
 
         ProgramCommands::Aux { command } => {
             let hid = solo1::open(serial, timeout)?;
             match command {
-                AuxCommands::EnterBootloader => aux::cmd_enter_bootloader(&hid)?,
-                AuxCommands::LeaveBootloader => aux::cmd_leave_bootloader(&hid)?,
-                AuxCommands::EnterDfu => aux::cmd_enter_dfu(&hid)?,
+                AuxCommands::EnterBootloader => program_aux::cmd_enter_bootloader(&hid)?,
+                AuxCommands::LeaveBootloader => program_aux::cmd_leave_bootloader(&hid)?,
+                AuxCommands::EnterDfu => program_aux::cmd_enter_dfu(&hid)?,
                 // Handled above, without a HID device.
                 AuxCommands::LeaveDfu => {}
-                AuxCommands::Reboot => aux::cmd_reboot(&hid)?,
-                AuxCommands::BootloaderVersion => aux::cmd_bootloader_version(&hid)?,
+                AuxCommands::Reboot => program_aux::cmd_reboot(&hid)?,
+                AuxCommands::BootloaderVersion => program_aux::cmd_bootloader_version(&hid)?,
             }
         }
     }
