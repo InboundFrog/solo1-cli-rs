@@ -21,10 +21,15 @@ pub fn prompt_secret(prompt: &str) -> Result<Zeroizing<String>> {
 
 /// Put the terminal back as `prompt_secret` found it. The Ctrl-C handler calls this, because it
 /// ends the process without running destructors. Does nothing when no prompt is active.
+#[cfg(unix)]
 pub fn restore_tty() {
-    #[cfg(unix)]
     unix::restore();
 }
+
+/// Does nothing: on systems that are not Unix, `prompt_secret` changes no terminal state.
+/// A separate `const fn`, because clippy's `missing_const_for_fn` flags an empty body.
+#[cfg(not(unix))]
+pub const fn restore_tty() {}
 
 #[cfg(unix)]
 mod unix {

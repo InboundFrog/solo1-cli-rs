@@ -23,9 +23,20 @@ jobs:
     uses: InboundFrog/repo-tools/.github/workflows/rust.yml@11670fe8f6e9cddf7be79989e2da4ae48f399584 # v0.1.1
     with:
       working-directory: .
-      toolchain: "1.99"
       # hidapi / libudev-sys link against these.
       apt-packages: libudev-dev libusb-1.0-0-dev pkg-config
+
+  # The same checks on macOS. The reusable workflow takes a `runs-on` input,
+  # installs apt packages on Linux only (hidapi needs none on macOS), and its
+  # rt-run step shell is written for bash 3.2 and BSD tools. audit and MSRV are
+  # skipped: they already run in `rust`, and audit always runs on Linux.
+  rust-macos:
+    uses: InboundFrog/repo-tools/.github/workflows/rust.yml@11670fe8f6e9cddf7be79989e2da4ae48f399584 # v0.1.1
+    with:
+      working-directory: .
+      runs-on: macos-latest
+      audit-command: skip
+      msrv-command: skip
 
   # Cases the unit tests cannot show on a normal single-user run: root, and a
   # second user who must not read the key.
@@ -40,7 +51,6 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libudev-dev libusb-1.0-0-dev pkg-config
       - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
         with:
-          toolchain: "1.99"
           # Keep this false: the root step below writes root-owned files into
           # target/, and a cache that saves them would break later runs.
           cache: false
@@ -82,10 +92,29 @@ jobs:
             exit 1
           fi
 
+  # Compile and lint only, so the non-Unix code (for example the plain-write
+  # version of write_private_key) is built at least once. Nothing is run:
+  # nobody can test Windows. Not in `needs` of CI OK, so a Windows failure
+  # does not block a merge. fmt, tests, audit and MSRV run in `rust`.
+  rust-windows:
+    name: Windows build (not tested)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+        with:
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo build --workspace --all-targets --locked
+
   ci-ok:
     name: CI OK
     if: always()
-    needs: [rust, key-file-users]
+    needs: [rust, rust-macos, key-file-users]
     runs-on: ubuntu-latest
     steps:
       - name: Check job results

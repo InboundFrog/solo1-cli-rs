@@ -40,6 +40,13 @@ The binary is `target/release/solo`. Its old name was `solo1`.
 The device crates build on `solo-ctaphid`. They also use `solo-ctap2` where they need CTAP2.
 Only `solo-cli` uses the terminal or the network.
 
+### Supported systems
+
+Linux and macOS are supported. CI builds and tests the code on both. Windows and other systems
+are not supported: CI builds the code on Windows to find build errors, but runs nothing there. On
+Windows, a file with a private key is written with a plain write, without the protections in
+"Files with a private key" below.
+
 ### Supported devices
 
 `solo ls` and every `solo key` command find both Solo 1 and Solo 2 keys.
@@ -314,12 +321,39 @@ solo mergehex -o OUTPUT [--attestation-key FILE] [--attestation-cert FILE] INPUT
 solo monitor <PORT>
 ```
 
+#### Files with a private key
+
+`solo genkey -o OUTPUT` and `solo mergehex -o OUTPUT --attestation-key FILE`
+write a file that holds a private key. On Linux and macOS these files are written like this:
+
+- The file is always a new file. It is readable and writable only by you (mode 0600, or less if
+  your umask removes more). An existing file at the path is replaced.
+- The new file does not keep the owner, the group, the mode or the access control lists (ACLs) of
+  the old file. It belongs to the user who runs the command.
+- If the path exists and is not a regular file (a directory, for example), the command stops with
+  an error. A symbolic link at the path is not followed: the command stops with an error and the
+  link is left as it was.
+- `solo` does not set or remove ACLs. ACLs that the directory passes on to new files can still
+  give other users access. Not checked: how each system treats them. Look at the new file with
+  `ls -l` (and `ls -le` on macOS or `getfacl` on Linux).
+- On Windows (and any other system that is not Unix), none of this is done: the file is written
+  with a plain write. It follows a symbolic link and writes into an existing file. `solo` sets no
+  access rights, so the file gets the rights that the directory gives to new files (not checked
+  on Windows). See "Supported systems".
+
 On Linux and macOS, `genkey -o` and `mergehex --attestation-key` first write the key to a
 hidden file `.solo-<pid>.tmp` in the output directory and then rename it. If the command is
 killed, or the machine stops, before the rename, that file stays. It holds the private key
 or part of it (mode 0600). List it with `ls -a <output directory>` and remove it when no
 other `solo` command is running. Until you remove it, a later run that gets the same
 process id fails with "File exists".
+
+Without `--attestation-key` (and `--attestation-cert`), `mergehex` puts the default Solo Hacker
+attestation key in the output. That key is public, so the output is written as a plain file: a
+symbolic link is followed and an existing file keeps its mode.
+
+With `--json` and no `-o`, `genkey` writes no file: the private key is in the JSON on standard
+output.
 
 ---
 
