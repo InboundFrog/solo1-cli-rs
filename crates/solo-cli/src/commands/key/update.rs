@@ -58,10 +58,10 @@ pub fn cmd_update(
 
     let mut release_tag = None;
     let fw_json = if let Some(path) = firmware_file {
-        outln!("Loading firmware from {}", path.display());
+        eprintln!("Loading firmware from {}", path.display());
         FirmwareJson::from_file(path)?
     } else {
-        outln!("Fetching latest firmware from GitHub...");
+        eprintln!("Fetching latest firmware from GitHub...");
         let release = fetch_latest_release(FIRMWARE_RELEASES_REPO)?;
         outln!("Latest release: {}", release.tag_name);
         release_tag = Some(release.tag_name.clone());
@@ -69,7 +69,7 @@ pub fn cmd_update(
             .find_asset(is_firmware_asset)
             .ok_or_else(|| SoloError::FirmwareError("No firmware JSON in release".into()))?;
         asset.check_size()?;
-        outln!("Downloading: {}", asset.name);
+        eprintln!("Downloading: {}", asset.name);
         let bytes = download_url(&asset.browser_download_url)?;
         let json_str = String::from_utf8(bytes)
             .map_err(|e| SoloError::FirmwareError(format!("Firmware JSON UTF-8 error: {e}")))?;
@@ -114,12 +114,12 @@ fn run_update<B: HidDevice, E: std::fmt::Display + Into<SoloError>>(
 
     // Enter bootloader mode. CMD_ENTER_BOOT (0x51) is a direct firmware vendor command —
     // not wrapped in CMD_BOOT. Device reboots immediately so no response is expected.
-    outln!("Entering bootloader mode...");
+    eprintln!("Entering bootloader mode...");
     let _ = hid.send(CMD_ENTER_BOOT, &[]);
 
     // Reconnect in bootloader mode. The device needs time to re-enumerate; the old firmware
     // has the same VID/PID, so wait before the first open.
-    outln!("Reconnecting...");
+    eprintln!("Reconnecting...");
     std::thread::sleep(settle);
     let bl_hid = retry_open(RECONNECT_INTERVAL, timeout, open, |msg, level| {
         log::log!(level, "Could not reconnect yet: {msg}. Trying again...");
@@ -147,7 +147,7 @@ fn run_update<B: HidDevice, E: std::fmt::Display + Into<SoloError>>(
     // The key is about to restart. An open handle to the old device is of no use and may
     // get in the way of the next open on some systems.
     drop(bl_hid);
-    outln!("Waiting for the key to restart...");
+    eprintln!("Waiting for the key to restart...");
     let version = wait()?;
     outln!("The key restarted with firmware {version}.");
     check_restart_version(release_tag, &version)?;

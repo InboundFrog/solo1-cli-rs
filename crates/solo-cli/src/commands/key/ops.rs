@@ -196,7 +196,7 @@ pub fn cmd_reset(hid: &impl HidDevice) -> Result<()> {
         outln!("Aborted.");
         return Ok(());
     }
-    outln!("Press the button to confirm -- again, your credentials will be lost!!!");
+    eprintln!("Press the button to confirm -- again, your credentials will be lost!!!");
     send_reset(hid)?;
     outln!("....aaaand they're gone");
     Ok(())

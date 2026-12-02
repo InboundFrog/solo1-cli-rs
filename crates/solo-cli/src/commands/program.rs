@@ -41,7 +41,7 @@ pub fn write_firmware(
     })?;
     pb.finish_with_message("written");
 
-    outln!("{finalize_msg}");
+    eprintln!("{finalize_msg}");
     bootloader::finish_firmware(hid, signature)?;
     Ok(())
 }
@@ -56,7 +56,7 @@ pub fn select_signature(hid: &impl HidDevice, fw: &FirmwareJson) -> Result<Vec<u
     if let Some(v) = &version {
         outln!("Bootloader version: {v}");
     } else {
-        outln!("Could not read bootloader version; using default signature.");
+        eprintln!("Could not read bootloader version; using default signature.");
     }
     Ok(fw.signature_for_bootloader(version.as_ref())?)
 }
@@ -107,7 +107,7 @@ fn program_bootloader_then(
     // CMD_DONE only means the bootloader accepted the image. The key still has to restart.
     // An open handle to the old device is of no use and may get in the way of the next open.
     drop(hid);
-    outln!("Waiting for the key to restart...");
+    eprintln!("Waiting for the key to restart...");
     let version = wait()?;
     outln!("The key restarted with firmware {version}.");
     outln!("Done.");
@@ -138,7 +138,7 @@ fn readback_error(e: solo1::Error) -> SoloError {
 pub fn cmd_program_dfu(firmware_hex: &Path, serial: Option<&str>) -> Result<()> {
     use solo1::firmware::parse_hex_file;
 
-    outln!("Parsing firmware HEX file: {}", firmware_hex.display());
+    eprintln!("Parsing firmware HEX file: {}", firmware_hex.display());
     let (base_addr, firmware_bytes) = parse_hex_file(firmware_hex)?;
     outln!(
         "Base address: 0x{:08X}, size: {} bytes",
@@ -146,10 +146,10 @@ pub fn cmd_program_dfu(firmware_hex: &Path, serial: Option<&str>) -> Result<()> 
         firmware_bytes.len()
     );
 
-    outln!("Opening ST DFU device (VID=0x0483, PID=0xDF11)...");
+    eprintln!("Opening ST DFU device (VID=0x0483, PID=0xDF11)...");
     let dfu = DfuDevice::open(serial)?;
 
-    outln!("Programming {} bytes via DFU...", firmware_bytes.len());
+    eprintln!("Programming {} bytes via DFU...", firmware_bytes.len());
     let pb = ProgressBar::new(0);
     pb.set_style(
         ProgressStyle::default_bar()
@@ -163,7 +163,7 @@ pub fn cmd_program_dfu(firmware_hex: &Path, serial: Option<&str>) -> Result<()> 
     })?;
     pb.finish_with_message("Done");
 
-    outln!("Verifying: reading the flash back...");
+    eprintln!("Verifying: reading the flash back...");
     dfu.verify(base_addr, &firmware_bytes).map_err(readback_error)?;
     outln!("Firmware readback verified.");
     outln!("DFU programming complete.");

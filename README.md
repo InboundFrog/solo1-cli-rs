@@ -366,6 +366,27 @@ output.
 
 ---
 
+## Prompts and progress lines
+
+These lines go to stderr, not to stdout:
+
+- The `Type 'yes' to confirm` question of `key reset`, `key disable-updates` and
+  `key credential rm`, and the button prompt of `key reset`.
+- The progress lines of `key update` and the `program` commands (for example
+  `Entering bootloader mode...`) and the progress bar.
+- The request to powercycle the key after `program aux leave-dfu`.
+- The warning of `key update` and `program bootloader` that the bootloader version could not be
+  read.
+
+Stdout holds the rest. For `key update`: the release tag (when it downloads), the firmware size,
+flash start and SHA-256, the bootloader version, the version the key restarted with, and
+`Firmware update complete!`. For `program bootloader`: the firmware size, flash start, bootloader
+version, the version the key restarted with and `Done.`. For `program dfu`: the base address, size,
+`Firmware readback verified.` and `DFU programming complete.`.
+Of the `program aux` commands, only `bootloader-version` prints to stdout.
+
+---
+
 ## Key verification and SPKI fingerprints
 
 `solo key verify` checks the key by making a FIDO2 credential. It then compares the
