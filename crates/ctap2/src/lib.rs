@@ -5,6 +5,7 @@
 pub mod authdata;
 pub mod cbor;
 pub mod error;
+pub mod make_credential;
 
 pub use error::{Error, Result};
 
