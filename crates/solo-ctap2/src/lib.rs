@@ -15,7 +15,7 @@ use icu_normalizer::ComposingNormalizerBorrowed;
 use p256::Sec1Point as EncodedPoint;
 use p256::elliptic_curve::Generate;
 use sha2::{Digest as _, Sha256};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::cbor::{cbor_bytes, cbor_int, cbor_text, find_int_key, find_text_key, int_map};
 use solo_ctaphid::{CTAPHID_CBOR, HidDevice};
@@ -113,7 +113,9 @@ pub fn aes256_cbc_decrypt(key: &[u8; 32], data: &[u8]) -> Result<Zeroizing<Vec<u
     type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
     let mut blocks = to_aes_blocks(data)?;
     Aes256CbcDec::new(key.into(), &CTAP2_AES_IV.into()).decrypt_blocks(&mut blocks);
-    Ok(Zeroizing::new(from_aes_blocks(&blocks)))
+    let out = Zeroizing::new(from_aes_blocks(&blocks));
+    aes::Block::slice_as_flattened_mut(&mut blocks).zeroize();
+    Ok(out)
 }
 
 fn to_aes_blocks(data: &[u8]) -> Result<Vec<aes::Block>> {
@@ -130,7 +132,7 @@ fn to_aes_blocks(data: &[u8]) -> Result<Vec<aes::Block>> {
 }
 
 fn from_aes_blocks(blocks: &[aes::Block]) -> Vec<u8> {
-    blocks.iter().flat_map(|b| b.as_slice().iter().copied()).collect()
+    aes::Block::slice_as_flattened(blocks).to_vec()
 }
 
 /// Query CTAP2 getInfo (0x04) and return whether a PIN has been set on the device.
