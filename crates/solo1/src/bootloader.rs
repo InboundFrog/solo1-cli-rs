@@ -41,7 +41,7 @@ pub fn build_bootloader_packet(cmd: u8, addr: u32, data: &[u8]) -> Result<Vec<u8
 
 /// Send a bootloader command and return the response payload.
 ///
-/// Packet format: [cmd(1)] [addr(3) LE] [TAG(4)] [`length_be(2)`] [data]
+/// Packet format: `[cmd(1)] [addr(3) LE] [TAG(4)] [length_be(2)] [data]`
 ///
 /// The bootloader replies with [status(1)] [payload...]. This function checks
 /// the status byte and removes it. On success it returns only the payload.

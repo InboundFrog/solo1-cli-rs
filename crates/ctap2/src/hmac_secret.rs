@@ -78,7 +78,7 @@ fn prepare_hmac_secret_input_with_scalar(
 /// Protocol (per CTAP2 spec and fido2 hmac-secret extension):
 ///   1–6. Handled by `prepare_hmac_secret_input`: salt = SHA-256(`challenge`), ECDH, encrypt+auth
 ///   7. Call `on_touch`, then send getAssertion (0x02) CBOR with:
-///        rpId, clientDataHash, allowList[credentialId],
+///        rpId, clientDataHash, `allowList[credentialId]`,
 ///        extensions: {"hmac-secret": {1: ephemeralPub, 2: saltEnc, 3: saltAuth}}
 ///   8. Parse authData from the response; if the ED flag is set, decrypt the hmac-secret output:
 ///        output = AES-256-CBC-decrypt(shared_secret, IV=0x00*16, `encrypted_output`)

@@ -60,7 +60,7 @@ impl FirmwareJson {
     /// Returns [`Error::Firmware`] if the `firmware` field is not valid
     /// websafe base64, the embedded Intel HEX text is not valid UTF-8, or the
     /// HEX cannot be parsed (malformed record, 32-bit address overflow, or an
-    /// address span exceeding [`MAX_FIRMWARE_SPAN`]).
+    /// address span exceeding `MAX_FIRMWARE_SPAN`, 16 MiB).
     pub fn firmware_binary(&self) -> Result<(u32, Vec<u8>)> {
         let bytes = websafe_b64_decode(&self.firmware)?;
         // Intel HEX files always start with ':'
@@ -231,7 +231,7 @@ pub fn parse_hex_file(path: &Path) -> Result<(u32, Vec<u8>)> {
 /// # Errors
 /// Returns [`Error::Firmware`] if the Intel HEX is malformed, contains
 /// no data records, has an address that overflows 32 bits, or spans more than
-/// [`MAX_FIRMWARE_SPAN`] bytes.
+/// `MAX_FIRMWARE_SPAN` (16 MiB).
 pub fn parse_hex_string(content: &str) -> Result<(u32, Vec<u8>)> {
     let reader = ihex::Reader::new(content);
     let mut records: Vec<Record> = Vec::new();
@@ -330,7 +330,7 @@ fn hex_records_to_segments(records: &[Record]) -> Result<Vec<(u32, Vec<u8>)>> {
 /// # Errors
 /// Returns [`Error::Firmware`] if the records contain no data, an
 /// absolute address overflows 32 bits, or the address span exceeds
-/// [`MAX_FIRMWARE_SPAN`] bytes.
+/// `MAX_FIRMWARE_SPAN` (16 MiB).
 pub fn hex_records_to_binary(records: &[Record]) -> Result<(u32, Vec<u8>)> {
     let mut segments = hex_records_to_segments(records)?;
 
@@ -779,8 +779,8 @@ fn parse_attestation_key(raw: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 /// `attestation_key` and `attestation_cert` is provided, an attestation key
 /// or certificate is invalid (malformed hex key, or a certificate shorter
 /// than 100 bytes), an input HEX file cannot be parsed, an address overflows
-/// 32 bits, or the merged image would need more than [`MAX_IMAGE_PAGES`]
-/// pages, or data lies outside the flash and `bypass_strict_flash_checks` is
+/// 32 bits, or the merged image would need more than `MAX_IMAGE_PAGES` (4096)
+/// pages of 256 addresses, or data lies outside the flash and `bypass_strict_flash_checks` is
 /// false (see [`check_flash_range`]).
 pub fn merge_hex_text(
     inputs: &[&Path],

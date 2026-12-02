@@ -132,7 +132,7 @@ pub const SIGN_FILE_RP_ID: &str = "solokeys.dev";
 ///
 /// Protocol:
 ///   1. SHA-256 the file contents → clientDataHash
-///   2. getAssertion (0x02) with `host` as the rpId, clientDataHash, allowList[`credential_id`]
+///   2. getAssertion (0x02) with `host` as the rpId, clientDataHash, `allowList[credential_id]`
 ///   3. Extract authData (key 0x02) and signature (key 0x03) from the CBOR response
 ///   4. Save raw signature bytes to `{filename}.sig`
 ///   5. Save raw authData bytes to `{filename}.authdata`
