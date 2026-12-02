@@ -54,7 +54,7 @@ pub fn write_firmware(
 pub fn select_signature(hid: &impl HidDevice, fw: &FirmwareJson) -> Result<Vec<u8>> {
     let version = firmware::read_bootloader_version(hid);
     if let Some(v) = &version {
-        outln!("Bootloader version: {v}");
+        crate::errln!("Bootloader version: {v}");
     } else {
         crate::errln!("Could not read bootloader version; using default signature.");
     }
