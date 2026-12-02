@@ -12,19 +12,11 @@
 
 use super::tty::prompt_secret;
 use crate::error::{Result, SoloError};
-use ctap2::cbor::{cbor_bytes, cbor_int, int_map};
 use solo_ctaphid::HidDevice;
 
 /// Change the existing PIN (prompts for old and new PIN).
 ///
-/// Implements CTAP2 authenticatorClientPIN changePin (spec section 6.5.5.6):
-///   1. getKeyAgreement (subcommand 0x02) to get device's public key
-///   2. Generate ephemeral P-256 keypair
-///   3. ECDH + SHA-256 to derive shared secret
-///   4. AES-256-CBC encrypt SHA-256(old_pin)[0..16] → pinHashEnc
-///   5. AES-256-CBC encrypt padded new PIN → newPinEnc
-///   6. HMAC-SHA-256(shared_secret, newPinEnc || pinHashEnc)[0..16] → pinUvAuthParam
-///   7. changePin (subcommand 0x04) with keyAgreement, pinUvAuthParam, newPinEnc, pinHashEnc
+/// The protocol is `ctap2::client_pin::change_pin`.
 ///
 /// # Errors
 /// Returns an error if a PIN prompt cannot be read, if the new PINs do not
@@ -38,30 +30,7 @@ pub fn cmd_change_pin(hid: &impl HidDevice) -> Result<()> {
     if !ctap2::pins_equal_nfc(&new_pin, &confirm_pin)? {
         return Err(SoloError::ProtocolError("PINs do not match".into()));
     }
-    ctap2::validate_new_pin(&new_pin)?;
-
-    let dev_pub_key = ctap2::get_key_agreement(hid)?;
-    let session = ctap2::ClientPinSession::new(&dev_pub_key)?;
-
-    let pin_hash_enc = session.encrypt_pin_hash(&old_pin)?;
-    let new_pin_enc = session.encrypt_pin(&new_pin)?;
-
-    let mut auth_msg = new_pin_enc.clone();
-    auth_msg.extend_from_slice(&pin_hash_enc);
-    let pin_uv_auth_param = session.authenticate(&auth_msg)?;
-
-    let change_pin_cbor = int_map([
-        (0x01, cbor_int(1)),                       // pinUvAuthProtocol = 1
-        (0x02, cbor_int(4)),                       // subCommand = changePin (0x04)
-        (0x03, session.ephemeral_pub_key),         // keyAgreement
-        (0x04, cbor_bytes(pin_uv_auth_param)),     // pinUvAuthParam (16 bytes)
-        (0x05, cbor_bytes(new_pin_enc)),           // newPinEnc (64 bytes)
-        (0x06, cbor_bytes(pin_hash_enc.to_vec())), // pinHashEnc (16 bytes)
-    ]);
-
-    // authenticatorClientPIN (0x06)
-    let change_pin_response = ctap2::ctap2_call(hid, 0x06, &change_pin_cbor)?;
-    ctap2::check_ctap_status(&change_pin_response, "changePIN")?;
+    ctap2::client_pin::change_pin(hid, &old_pin, &new_pin)?;
 
     outln!("PIN changed successfully.");
     Ok(())
