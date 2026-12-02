@@ -5,7 +5,9 @@
 use ciborium::value::Value;
 use ctaphid::HidDevice;
 
-use crate::cbor::{cbor_bytes, cbor_int, find_int_key, find_text_key, find_text_str, find_uint, int_map};
+use crate::cbor::{
+    cbor_bytes, cbor_int, credential_descriptor, find_int_key, find_text_key, find_text_str, find_uint, int_map,
+};
 use crate::{Error, Result, check_ctap_status, ctap2_call, parse_cbor_map_response_allow_empty, pin_uv_auth};
 
 /// One relying party that has at least one resident credential.
@@ -234,11 +236,7 @@ pub fn delete_credential(hid: &impl HidDevice, pin_token: &[u8], credential_id: 
 /// Key 0x02 (`CM_subCommandCred`) holds the credential descriptor in deleteCredential.
 /// `PublicKeyCredentialDescriptor` = {"type": "public-key", "id": <bytes>}
 fn delete_params(credential_id: Vec<u8>) -> Value {
-    let cred_descriptor = Value::Map(vec![
-        (Value::Text("type".into()), Value::Text("public-key".into())),
-        (Value::Text("id".into()), cbor_bytes(credential_id)),
-    ]);
-    int_map([(0x02i64, cred_descriptor)])
+    int_map([(0x02i64, credential_descriptor(credential_id))])
 }
 
 #[cfg(test)]

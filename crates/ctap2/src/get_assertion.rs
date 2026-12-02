@@ -2,7 +2,7 @@
 use ciborium::value::Value;
 
 use crate::authdata::{AuthenticatorData, FLAG_UP};
-use crate::cbor::{cbor_bytes, cbor_text, find_int_key, int_map};
+use crate::cbor::{cbor_bytes, cbor_text, credential_descriptor, find_int_key, int_map};
 use crate::{Error, Result, ctap2_call, parse_cbor_map_response};
 use ctaphid::HidDevice;
 
@@ -30,21 +30,28 @@ pub fn get_assertion(
     client_data_hash: &[u8],
     credential_id: &[u8],
 ) -> Result<Assertion> {
-    // 0x01: rpId (must be the rp that made the credential), 0x02: clientDataHash,
-    // 0x03: allowList [{type: "public-key", id: credential id}]
-    let request = int_map([
-        (0x01, cbor_text(rp_id)),
-        (0x02, cbor_bytes(client_data_hash)),
-        (
-            0x03,
-            Value::Array(vec![Value::Map(vec![
-                (cbor_text("type"), cbor_text("public-key")),
-                (cbor_text("id"), cbor_bytes(credential_id)),
-            ])]),
-        ),
-    ]);
+    let request = build_get_assertion(rp_id, client_data_hash, credential_id, None);
     let response = ctap2_call(hid, 0x02, &request)?;
     read_assertion(&response, rp_id)
+}
+
+/// Build the getAssertion request map.
+///
+/// 0x01: rpId (must be the rp that made the credential), 0x02: clientDataHash,
+/// 0x03: allowList `[{type: "public-key", id: credential id}]`, 0x04: extensions (only if given).
+pub(crate) fn build_get_assertion(
+    rp_id: &str,
+    client_data_hash: &[u8],
+    credential_id: &[u8],
+    extensions: Option<Value>,
+) -> Value {
+    let mut entries = vec![
+        (0x01, cbor_text(rp_id)),
+        (0x02, cbor_bytes(client_data_hash)),
+        (0x03, Value::Array(vec![credential_descriptor(credential_id)])),
+    ];
+    entries.extend(extensions.map(|e| (0x04, e)));
+    int_map(entries)
 }
 
 /// Read the getAssertion response and check it.
