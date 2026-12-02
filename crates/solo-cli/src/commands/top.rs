@@ -9,7 +9,6 @@ use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
 use p256::pkcs8::DecodePublicKey;
 use p256::pkcs8::der::DecodePem;
 use p256::pkcs8::spki::{ObjectIdentifier, SubjectPublicKeyInfoOwned};
-use sha2::{Digest, Sha256};
 use solo_ctap2::authdata::{AuthenticatorData, FLAG_UP, FLAG_UV};
 use solo1::crypto::{generate_keypair, load_signing_key, sign_firmware};
 use solo1::firmware::{create_firmware_json_versioned, firmware_bytes_to_sign_for_version, merge_hex_text};
@@ -297,7 +296,7 @@ pub fn check_file_signature(
         SoloError::CryptoError("The authenticator data is shorter than 37 bytes or is not valid".into())
     })?;
 
-    if parsed.rp_id_hash[..] != Sha256::digest(host.as_bytes())[..] {
+    if !parsed.is_for_rp_id(host) {
         return Err(SoloError::CryptoError(format!(
             "The authenticator data is not for the rpId {host} (rpIdHash does not match)"
         )));
@@ -501,6 +500,7 @@ mod verify_file_tests {
     use crate::commands::key::SIGN_FILE_RP_ID;
     use p256::ecdsa::{DerSignature, SigningKey, signature::Signer};
     use p256::pkcs8::{EncodePublicKey, LineEnding};
+    use sha2::{Digest, Sha256};
 
     const FILE: &[u8] = b"hello file\n";
 

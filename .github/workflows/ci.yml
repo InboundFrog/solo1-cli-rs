@@ -30,6 +30,8 @@ jobs:
   # installs apt packages on Linux only (hidapi needs none on macOS), and its
   # rt-run step shell is written for bash 3.2 and BSD tools. audit and MSRV are
   # skipped: they already run in `rust`, and audit always runs on Linux.
+  # Not in `needs` of CI OK: free macOS runners are few, and a job waiting for
+  # one held up every merge. A macOS failure still shows on the PR.
   rust-macos:
     uses: InboundFrog/repo-tools/.github/workflows/rust.yml@11670fe8f6e9cddf7be79989e2da4ae48f399584 # v0.1.1
     with:
@@ -114,7 +116,7 @@ jobs:
   ci-ok:
     name: CI OK
     if: always()
-    needs: [rust, rust-macos, key-file-users]
+    needs: [rust, key-file-users]
     runs-on: ubuntu-latest
     steps:
       - name: Check job results
