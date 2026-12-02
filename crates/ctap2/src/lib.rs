@@ -5,6 +5,7 @@
 pub mod authdata;
 pub mod cbor;
 pub mod client_pin;
+pub mod credential_management;
 pub mod error;
 
 pub use error::{Error, Result};
@@ -16,9 +17,10 @@ use icu_normalizer::ComposingNormalizerBorrowed;
 use p256::Sec1Point as EncodedPoint;
 use p256::elliptic_curve::Generate;
 use sha2::{Digest as _, Sha256};
+use std::collections::HashMap;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::cbor::{cbor_bytes, cbor_int, cbor_text, find_int_key, find_text_key, int_map};
+use crate::cbor::{cbor_bytes, cbor_int, cbor_text, find_int_key, find_uint, int_map};
 use solo_ctaphid::{CTAPHID_CBOR, HidDevice};
 
 /// Map a CTAP2 status byte to a human-readable description.
@@ -136,22 +138,86 @@ fn from_aes_blocks(blocks: &[aes::Block]) -> Vec<u8> {
     aes::Block::slice_as_flattened(blocks).to_vec()
 }
 
+/// The getInfo (0x04) fields that `credential info` and the PIN check use.
+#[derive(Debug, Default)]
+pub struct DeviceInfo {
+    pub versions: Vec<String>,
+    pub extensions: Vec<String>,
+    /// The AAGUID (16 bytes). Empty if the key sent none.
+    pub aaguid: Vec<u8>,
+    pub options: HashMap<String, bool>,
+    pub max_msg_size: Option<u64>,
+    pub pin_uv_auth_protocols: Vec<u64>,
+    pub max_credential_count_in_list: Option<u64>,
+    pub max_credential_id_length: Option<u64>,
+    pub remaining_discoverable_credentials: Option<u64>,
+}
+
+/// Send getInfo (0x04) and read the fields that `credential info` and the PIN check use.
+///
+/// # Errors
+/// Returns an error if the request fails or the response is not a valid CBOR map.
+pub fn get_device_info(hid: &impl HidDevice) -> Result<DeviceInfo> {
+    let response = hid.send_recv(CTAPHID_CBOR, &[0x04u8])?;
+    let pairs = parse_cbor_map_response(&response, "getInfo")?;
+
+    let text_list = |key: i64| -> Vec<String> {
+        if let Some(Value::Array(v)) = find_int_key(&pairs, key) {
+            extract_cbor_text_responses(v)
+                .into_iter()
+                .map(std::string::ToString::to_string)
+                .collect()
+        } else {
+            Vec::new()
+        }
+    };
+
+    let aaguid = if let Some(Value::Bytes(b)) = find_int_key(&pairs, 0x03) {
+        b.clone()
+    } else {
+        Vec::new()
+    };
+
+    let mut options = HashMap::new();
+    if let Some(Value::Map(m)) = find_int_key(&pairs, 0x04) {
+        for (k, v) in m {
+            if let (Value::Text(name), Value::Bool(b)) = (k, v) {
+                options.insert(name.clone(), *b);
+            }
+        }
+    }
+
+    let mut pin_uv_auth_protocols = Vec::new();
+    if let Some(Value::Array(protos)) = find_int_key(&pairs, 0x06) {
+        for v in protos {
+            if let Value::Integer(i) = v
+                && let Ok(n) = (*i).try_into()
+            {
+                pin_uv_auth_protocols.push(n);
+            }
+        }
+    }
+
+    Ok(DeviceInfo {
+        versions: text_list(0x01),
+        extensions: text_list(0x02),
+        aaguid,
+        options,
+        max_msg_size: find_uint(&pairs, 0x05),
+        pin_uv_auth_protocols,
+        max_credential_count_in_list: find_uint(&pairs, 0x07),
+        max_credential_id_length: find_uint(&pairs, 0x08),
+        remaining_discoverable_credentials: find_uint(&pairs, 0x0A),
+    })
+}
+
 /// Query CTAP2 getInfo (0x04) and return whether a PIN has been set on the device.
 ///
 /// # Errors
 /// Propagates transport errors from the device, and returns an error if the getInfo
 /// response is empty, reports a non-zero CTAP2 status, or is not a valid CBOR map.
 pub fn get_info_client_pin_set(hid: &impl HidDevice) -> Result<bool> {
-    let info_resp = hid.send_recv(CTAPHID_CBOR, &[0x04u8])?;
-    let pairs = parse_cbor_map_response(&info_resp, "getInfo")?;
-    // Key 0x04 in getInfo response is the options map (text → bool)
-    let client_pin_set = match find_int_key(&pairs, 0x04) {
-        Some(Value::Map(opts)) => {
-            matches!(find_text_key(opts, "clientPin"), Some(Value::Bool(true)))
-        }
-        _ => false,
-    };
-    Ok(client_pin_set)
+    Ok(get_device_info(hid)?.options.get("clientPin") == Some(&true))
 }
 
 /// Build a raw CTAP2 request: the command byte followed by the CBOR-serialized payload.
@@ -1145,5 +1211,28 @@ mod tests {
                 "unexpected error: {err}"
             );
         }
+    }
+
+    /// A getInfo response: status 0, then a CBOR map.
+    #[test]
+    fn device_info_reads_fields() {
+        let int = |n: i64| Value::Integer(n.into());
+        let map = Value::Map(vec![
+            (int(1), Value::Array(vec![Value::Text("FIDO_2_0".into())])),
+            (int(3), Value::Bytes(vec![0xAB; 16])),
+            (int(4), Value::Map(vec![(Value::Text("rk".into()), Value::Bool(true))])),
+            (int(5), int(1200)),
+            (int(6), Value::Array(vec![int(1)])),
+        ]);
+        let mut response = vec![0u8];
+        ciborium::ser::into_writer(&map, &mut response).unwrap();
+        let info = get_device_info(&solo_ctaphid::mock::MockDevice::new(vec![Ok(response)])).unwrap();
+        assert_eq!(info.versions, ["FIDO_2_0"]);
+        assert_eq!(info.extensions.len(), 0);
+        assert_eq!(info.aaguid, vec![0xAB; 16]);
+        assert_eq!(info.options.get("rk"), Some(&true));
+        assert_eq!(info.max_msg_size, Some(1200));
+        assert_eq!(info.pin_uv_auth_protocols, [1]);
+        assert_eq!(info.remaining_discoverable_credentials, None);
     }
 }

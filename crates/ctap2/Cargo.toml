@@ -12,6 +12,7 @@ solo-ctaphid.workspace = true
 aes.workspace = true
 cbc.workspace = true
 ciborium.workspace = true
+hex.workspace = true
 hmac.workspace = true
 icu_normalizer.workspace = true
 log.workspace = true
