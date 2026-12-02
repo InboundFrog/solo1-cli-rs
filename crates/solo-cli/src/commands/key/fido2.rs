@@ -262,8 +262,8 @@ fn prepare_hmac_secret_input_with_scalar(
 ///
 /// # Errors
 /// Returns an error if key agreement or the getAssertion request fails, if the response is
-/// malformed (missing or short authData, the extensions-data flag is unset, or the hmac-secret
-/// output is missing or too short), or if decrypting the hmac-secret output fails.
+/// malformed (missing or short authData, an rpIdHash that is not that of `host`, the
+/// extensions-data flag is unset, or the hmac-secret output is missing or too short), or if decrypting the hmac-secret output fails.
 pub fn cmd_challenge_response(
     hid: &impl HidDevice,
     credential_id: &[u8],
@@ -311,13 +311,15 @@ pub fn cmd_challenge_response(
     // ── Step 8: Parse authData from getAssertion response ────────────────────
     let ga_pairs = parse_cbor_map_response(&ga_response, "getAssertion").map_err(|e| with_host_hint(e.into(), host))?;
 
-    finish_challenge_response(&ga_pairs, &shared_secret, json, out)
+    finish_challenge_response(&ga_pairs, host, &shared_secret, json, out)
 }
 
 /// Read the hmac-secret output from the parsed getAssertion response, decrypt it
-/// with `shared_secret` and write it to `out` as hex (or as JSON).
+/// with `shared_secret` and write it to `out` as hex (or as JSON). It refuses an
+/// answer whose rpIdHash is not that of `host`.
 fn finish_challenge_response(
     ga_pairs: &[(ciborium::value::Value, ciborium::value::Value)],
+    host: &str,
     shared_secret: &[u8; 32],
     json: bool,
     mut out: impl Write,
@@ -332,6 +334,12 @@ fn finish_challenge_response(
     };
 
     let parsed = AuthenticatorData::parse(auth_data)?;
+
+    if !parsed.is_for_rp_id(host) {
+        return Err(SoloError::MalformedResponse(format!(
+            "getAssertion authData is not for the rpId {host} (rpIdHash does not match)"
+        )));
+    }
 
     if parsed.flags & FLAG_ED == 0 {
         return Err(SoloError::MalformedResponse(
@@ -827,7 +835,7 @@ mod tests {
     /// A getAssertion answer whose hmac-secret output is `plain`, encrypted with `secret`.
     fn assertion_pairs(secret: &[u8; 32], plain: &[u8]) -> Vec<(Value, Value)> {
         let enc = aes256_cbc_encrypt(secret, plain).unwrap();
-        let mut auth_data = vec![0x11; 32]; // rpIdHash
+        let mut auth_data = Sha256::digest(HOST.as_bytes()).to_vec(); // rpIdHash
         auth_data.push(FLAG_ED);
         auth_data.extend_from_slice(&[0, 0, 0, 1]); // signCount
         ciborium::ser::into_writer(
@@ -850,14 +858,26 @@ mod tests {
         let hex = hex::encode(&plain);
 
         let mut out = Vec::new();
-        finish_challenge_response(&pairs, &secret, false, &mut out).unwrap();
+        finish_challenge_response(&pairs, HOST, &secret, false, &mut out).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), format!("{hex}\n"));
 
         let mut out = Vec::new();
-        finish_challenge_response(&pairs, &secret, true, &mut out).unwrap();
+        finish_challenge_response(&pairs, HOST, &secret, true, &mut out).unwrap();
         let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(v, serde_json::json!({ "hmac_output": hex }));
         assert_eq!(out.last(), Some(&b'\n'));
+    }
+
+    #[test]
+    fn test_finish_challenge_response_wrong_rp_id_hash_is_error() {
+        let secret: [u8; 32] = rand::random();
+        let pairs = assertion_pairs(&secret, &[7u8; 32]);
+        let mut out = Vec::new();
+        let e = finish_challenge_response(&pairs, "other.example", &secret, false, &mut out).unwrap_err();
+        let text = e.to_string();
+        assert!(text.contains("not for the rpId other.example"), "{text}");
+        assert!(text.contains("rpIdHash"), "{text}");
+        assert_eq!(out, b"");
     }
 
     #[test]
