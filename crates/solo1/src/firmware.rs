@@ -28,9 +28,6 @@ pub struct VersionedSignature {
     pub signature: String,
 }
 
-/// Start address of the application in flash on a Solo 1 key.
-const APP_START_ADDRESS: u32 = 0x0800_5000;
-
 impl FirmwareJson {
     /// Load from a JSON file.
     ///
@@ -73,7 +70,7 @@ impl FirmwareJson {
             parse_hex_string(&hex_str)
         } else {
             // Raw binary — use the Solo 1 application start address
-            Ok((APP_START_ADDRESS, bytes))
+            Ok((APPLICATION_START_ADDR, bytes))
         }
     }
 
@@ -1081,33 +1078,7 @@ pub fn is_firmware_asset(name: &str) -> bool {
 /// false, or if a segment overflows the 32-bit address space.
 pub fn check_flash_range(segments: impl IntoIterator<Item = (u32, usize)>, bypass: bool) -> Result<()> {
     let flash_end = flash_addr(FLASH_PAGES);
-    // First and last address outside the flash.
-    let mut outside: Option<(u32, u32)> = None;
-    let mut note = |first: u32, last: u32| {
-        let (lo, hi) = outside.unwrap_or((first, last));
-        outside = Some((lo.min(first), hi.max(last)));
-    };
-    for (start, len) in segments {
-        let len = u32::try_from(len).map_err(|_| Error::Firmware(format!("Firmware at 0x{start:08X} is too long")))?;
-        if len == 0 {
-            continue;
-        }
-        let last = start
-            .checked_add(len)
-            .and_then(|end| end.checked_sub(1))
-            .ok_or_else(|| {
-                Error::Firmware(format!(
-                    "Firmware at 0x{start:08X} ({len} bytes) overflows the 32-bit address space"
-                ))
-            })?;
-        if start < FLASH_BASE {
-            note(start, last.min(FLASH_BASE.saturating_sub(1)));
-        }
-        if last >= flash_end {
-            note(start.max(flash_end), last);
-        }
-    }
-    let Some((first, last)) = outside else {
+    let Some((first, last)) = first_last_outside(segments, FLASH_BASE, flash_end)? else {
         return Ok(());
     };
     let text = format!(
@@ -1121,6 +1092,104 @@ pub fn check_flash_range(segments: impl IntoIterator<Item = (u32, usize)>, bypas
     } else {
         Err(Error::Firmware(text))
     }
+}
+
+/// The first and the last address outside `start..end` (`end` is not included)
+/// over all `segments`, or `None` if all data lies inside.
+fn first_last_outside(
+    segments: impl IntoIterator<Item = (u32, usize)>,
+    start: u32,
+    end: u32,
+) -> Result<Option<(u32, u32)>> {
+    let mut outside: Option<(u32, u32)> = None;
+    let mut note = |first: u32, last: u32| {
+        let (lo, hi) = outside.unwrap_or((first, last));
+        outside = Some((lo.min(first), hi.max(last)));
+    };
+    for (seg_start, len) in segments {
+        let len =
+            u32::try_from(len).map_err(|_| Error::Firmware(format!("Firmware at 0x{seg_start:08X} is too long")))?;
+        if len == 0 {
+            continue;
+        }
+        let last = seg_start
+            .checked_add(len)
+            .and_then(|seg_end| seg_end.checked_sub(1))
+            .ok_or_else(|| {
+                Error::Firmware(format!(
+                    "Firmware at 0x{seg_start:08X} ({len} bytes) overflows the 32-bit address space"
+                ))
+            })?;
+        if seg_start < start {
+            note(seg_start, last.min(start.saturating_sub(1)));
+        }
+        if last >= end {
+            note(seg_start.max(end), last);
+        }
+    }
+    Ok(outside)
+}
+
+/// First address the Solo 1 bootloader accepts for a write.
+///
+/// `APPLICATION_START_PAGE` is 10 in `memory_layout.h` of solokeys/solo1, the
+/// same at the tags 2.5.3, 3.0.0 and 4.1.5 (checked in the source).
+pub const APPLICATION_START_ADDR: u32 = flash_addr(10);
+
+/// The last bootloader with `APPLICATION_END_PAGE` = `PAGES - 19`, which is a larger
+/// application area. Newer ones have `PAGES - 20`. Same split as the signatures in
+/// [`FirmwareJson`].
+pub const LAST_BOOTLOADER_WITH_19_PAGES: FirmwareVersion = FirmwareVersion::new(2, 5, 3);
+
+/// End of the area the Solo 1 bootloader accepts for a write. This address is not included.
+///
+/// `BootWrite` in `bootloader.c` refuses `ptr < APPLICATION_START_ADDR`,
+/// `ptr >= APPLICATION_END_ADDR` and `ptr + len > APPLICATION_END_ADDR`.
+/// `APPLICATION_END_ADDR` is `flash_addr(PAGES - APPLICATION_END_PAGE_COUNT) - 8`.
+/// The last 8 bytes are the auth word, which the bootloader handles itself.
+/// Checked in the source of solokeys/solo1 at the tags 2.5.3 (count 19, end
+/// 0x080367F8), 3.0.0 and 4.1.5 (count 20, end 0x08035FF8).
+///
+/// `bootloader` is the version the key reports. If it is unknown, this
+/// takes the newer layout, as the signature choice does.
+#[must_use]
+pub fn application_end_addr(bootloader: Option<&FirmwareVersion>) -> u32 {
+    let page_count: u32 = if bootloader.is_some_and(|v| *v <= LAST_BOOTLOADER_WITH_19_PAGES) {
+        19
+    } else {
+        20
+    };
+    flash_addr(FLASH_PAGES.saturating_sub(page_count)).saturating_sub(8)
+}
+
+/// Check that all firmware data lies in the area the bootloader accepts for
+/// writes, `APPLICATION_START_ADDR..application_end_addr(bootloader)`.
+///
+/// `segments` are `(start_address, length)` pairs. Run it before the first
+/// write. An image that starts inside the area and runs past its end is
+/// refused by the key only after the first write has erased the application.
+/// This also refuses every address whose top byte is not 0x08, because the
+/// bootloader packet has only 3 address bytes and the key puts 0x08 in front.
+/// No option skips it.
+///
+/// # Errors
+/// Returns [`Error::Firmware`] if a byte lies outside the area, or a segment
+/// overflows the 32-bit address space. The text names the first and the last
+/// address outside and says that nothing was written.
+pub fn check_application_range(
+    segments: impl IntoIterator<Item = (u32, usize)>,
+    bootloader: Option<&FirmwareVersion>,
+) -> Result<()> {
+    let end = application_end_addr(bootloader);
+    let Some((first, last)) = first_last_outside(segments, APPLICATION_START_ADDR, end)? else {
+        return Ok(());
+    };
+    Err(Error::Firmware(format!(
+        "Firmware data lies outside the area the bootloader accepts for writes \
+         (0x{APPLICATION_START_ADDR:08X}..0x{end:08X}): first address outside 0x{first:08X}, \
+         last address outside 0x{last:08X}. The key would refuse this data or \
+         write it to another address. Nothing was written."
+    )))
 }
 
 #[cfg(test)]
@@ -1186,6 +1255,56 @@ mod tests {
     fn check_flash_range_bypass_is_ok() {
         check_flash_range([(0x0804_0000, 1)], true).unwrap();
         check_flash_range([(0x0000_0000, 1)], true).unwrap();
+    }
+
+    #[test]
+    fn check_application_range_accepts_the_whole_area() {
+        let end = application_end_addr(None);
+        assert_eq!(APPLICATION_START_ADDR, 0x0800_5000);
+        assert_eq!(end, 0x0803_5FF8);
+        let len = usize::try_from(end - APPLICATION_START_ADDR).unwrap();
+        check_application_range([(APPLICATION_START_ADDR, len)], None).unwrap();
+        check_application_range([(end - 1, 1)], None).unwrap();
+        check_application_range([], None).unwrap();
+    }
+
+    #[test]
+    fn check_application_range_refuses_one_byte_outside() {
+        let end = application_end_addr(None);
+        let text = check_application_range([(APPLICATION_START_ADDR - 1, 1)], None)
+            .unwrap_err()
+            .to_string();
+        assert!(text.contains("first address outside 0x08004FFF"), "{text}");
+        assert!(text.contains("0x08005000..0x08035FF8"), "{text}");
+        assert!(text.contains("Nothing was written"), "{text}");
+        let text = check_application_range([(end, 1)], None).unwrap_err().to_string();
+        assert!(text.contains("last address outside 0x08035FF8"), "{text}");
+        // A segment that starts inside and ends one byte past the end.
+        check_application_range([(end - 4, 5)], None).unwrap_err();
+    }
+
+    #[test]
+    fn check_application_range_refuses_other_top_bytes() {
+        // These would alias onto real flash through the 3-byte address field.
+        let text = check_application_range([(0x0900_5000, 16)], None)
+            .unwrap_err()
+            .to_string();
+        assert!(text.contains("first address outside 0x09005000"), "{text}");
+        check_application_range([(0x0000_5000, 16)], None).unwrap_err();
+    }
+
+    #[test]
+    fn application_range_depends_on_the_bootloader_version() {
+        let old = FirmwareVersion::new(2, 5, 3);
+        let new = FirmwareVersion::new(2, 5, 4);
+        assert_eq!(application_end_addr(Some(&old)), 0x0803_67F8);
+        assert_eq!(application_end_addr(Some(&new)), 0x0803_5FF8);
+        assert_eq!(application_end_addr(Some(&FirmwareVersion::new(4, 1, 5))), 0x0803_5FF8);
+        // An image that ends between the two ends fits only the old layout.
+        let seg = [(0x0803_6000 - 16, 16)];
+        check_application_range(seg, Some(&old)).unwrap();
+        check_application_range(seg, Some(&new)).unwrap_err();
+        check_application_range(seg, None).unwrap_err();
     }
 
     #[test]

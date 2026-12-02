@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `solo mergehex` and `solo program dfu` now refuse firmware data outside the flash, `0x08000000..0x08040000`. The
+  error names the first and the last address outside it. Nothing is written. The new option
+  `--bypass-strict-flash-checks` turns the error into a warning and the command goes on. `solo program bootloader`
+  and `solo key update` have no such option. They check the write area of the bootloader instead, which is smaller.
+  (#285, #329)
 - Initial Solo 2 support (not yet tested on hardware). `solo ls` lists Solo 1 and Solo 2 keys with a model column, and
   `solo key` opens either. CTAPHID and CTAP2 commands work on both, as do `version` and `rng`; Solo 1-only commands
   refuse to run on a Solo 2 instead of sending a vendor command code that means something else there.
@@ -31,6 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The platform key agreement key in `solo key set-pin`, `change-pin`, the commands that ask for the PIN and
+  `challenge-response` now has `alg` -25, the value CTAP 2.1 gives for it (6.5.6 getPublicKey), instead of -7. Solo 1
+  firmware 4.1.5 ignores this field. (#214)
+- `solo key set-pin`, `change-pin`, the commands that ask for the PIN (`credential create`, `credential ls`,
+  `credential rm`, `verify`) and `challenge-response` now refuse a device key agreement key that is not EC2 (kty 2) on
+  P-256 (crv 1). Its `alg` is not checked. (#214)
 - `key rng hexbytes N` keeps reading until it has N bytes (Solo 2 returns a fixed 57 per request) and errors on an empty
   response.
 - Split the device-neutral CTAPHID transport from Solo 1 vendor commands: the `HidDevice` trait no longer has
@@ -71,6 +82,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   already written, and tells the user to unplug the key, plug it in again and run `solo key version`. (#137)
 - `solo key ping --json` now prints one compact JSON object per line (JSON Lines), one line for each ping, in place of
   pretty-printed objects that span several lines. (#139)
+- The README and `solo key sign-file --help` now say that `sign-file` is not the `sign-file` of the Python tool. The
+  Python tool uses the vendor command `0x50`, which no released Solo 1 firmware has, so it fails on a released firmware
+  (read in the source, not tried on a key). This tool does not support `0x50`, and its signatures are over the
+  authenticator data and the SHA-256 hash of the file, so a `.sig` file from one tool cannot be checked as if it came
+  from the other. (#190)
 
 ### Removed
 
@@ -84,6 +100,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `solo key sign-file` no longer stops when writing to stderr fails (for example a closed pipe). Before, it could exit
   before it wrote the `.sig` and `.authdata` files, and the signature from the key was lost. (#316)
+- `key credential create` and `key challenge-response` now check that the authData from the key is for the host that
+  was sent (its rpIdHash is the SHA-256 of the host), as `sign-file` and `verify-file` already did. With `credential
+  create`, the error names the credential id, because the credential is already on the key. (#320)
+- `solo program bootloader` and `solo key update` now check, after they read the bootloader version and before the
+  first write, that all firmware data lies in the area the bootloader accepts for writes: `0x08005000` up to
+  `0x08035FF8` (`0x080367F8` for bootloaders up to 2.5.3). Before, an image that started inside the area and ran past
+  its end was refused by the key part way through, after the first write had erased the application, and the key
+  stayed in bootloader mode with no application. The error names the first and the last address outside the area and
+  says that nothing was written. Addresses whose top byte is not `0x08` are always refused, because the bootloader
+  reads only 3 address bytes and would write that data to another place in the flash.
+  There is no option to skip this check. (#327)
 - CTAP2 status messages were shifted by one code (for example, a wrong PIN was reported as "PIN blocked"). (#96)
 - `solo sign` now signs a single SHA-256 digest and writes a raw 64-byte signature, as the Solo 1 bootloader expects.
   Sign again any firmware file that an earlier version of this tool signed. (#98)
@@ -105,7 +132,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PINs with non-ASCII characters are now put into Unicode NFC form before use, as CTAP 2.1 requires. The tool warns
   when this changes what was typed, because tools that do not normalize will then see a different PIN. (#131)
 - `key update` now reconnects to the selected serial after entering the bootloader, honours `--timeout`, and retries
-  until the device returns. While it retries, it prints each new error to stderr. (#103, #130)
+  until the device returns. Failed tries are logged at debug level (see `--verbose`); if the time runs out, the last
+  failure is shown once. (#103, #130, #191)
 - The `sign-file` help text now says that the credential id is hex. (#106)
 - `key rng feedkernel` now prints the kernel entropy count as a decimal number, without a misleading `0x` prefix. (#102)
 - Firmware writes to the Solo 1 bootloader now fail on a flash address overflow instead of repeatedly writing to the
