@@ -6,7 +6,8 @@
 //! warnings and errors, so `--verbose` output stays about the device.
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
-/// Crate-name prefix shared by every crate in this project.
+/// Crate-name prefix of the solo crates: `solo_cli`, `solo1`, `solo2`, `solo`.
+/// The device-neutral crates `ctap2` and `ctaphid` are matched by name.
 const OWN_TARGET_PREFIX: &str = "solo";
 
 struct StderrLogger {
@@ -24,8 +25,11 @@ impl StderrLogger {
 }
 
 /// Whether a log target belongs to one of this project's crates.
+///
+/// A target is ours if it starts with the `solo` prefix, or if its first
+/// `::` segment is exactly `ctap2` or `ctaphid`.
 fn is_own_target(target: &str) -> bool {
-    target.starts_with(OWN_TARGET_PREFIX)
+    target.starts_with(OWN_TARGET_PREFIX) || matches!(target.split("::").next(), Some("ctap2" | "ctaphid"))
 }
 
 impl Log for StderrLogger {
@@ -73,6 +77,10 @@ mod tests {
         assert_eq!(quiet.max_level_for("solo_ctaphid::hid"), LevelFilter::Warn);
         assert_eq!(loud.max_level_for("solo_ctaphid::hid"), LevelFilter::Debug);
         assert_eq!(loud.max_level_for("solo_ctaphid"), LevelFilter::Debug);
+        assert_eq!(quiet.max_level_for("ctaphid::hid"), LevelFilter::Warn);
+        assert_eq!(loud.max_level_for("ctaphid::hid"), LevelFilter::Debug);
+        assert_eq!(quiet.max_level_for("ctap2"), LevelFilter::Warn);
+        assert_eq!(loud.max_level_for("ctap2"), LevelFilter::Debug);
     }
 
     #[test]
@@ -80,5 +88,6 @@ mod tests {
         let loud = StderrLogger { verbose: true };
         assert_eq!(loud.max_level_for("reqwest::connect"), LevelFilter::Warn);
         assert_eq!(loud.max_level_for("hidapi"), LevelFilter::Warn);
+        assert_eq!(loud.max_level_for("ctap2x::y"), LevelFilter::Warn);
     }
 }
