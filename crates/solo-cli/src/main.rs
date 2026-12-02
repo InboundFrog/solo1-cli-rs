@@ -243,7 +243,7 @@ fn run_key_command(
         KeyCommands::Verify => {
             // Only Solo 1 attestation fingerprints are known.
             key.require(Model::Solo1, "key verify")?;
-            key::cmd_verify(hid, json)?;
+            key::cmd_verify(hid, json, out)?;
         }
 
         KeyCommands::Version => match key.model {

@@ -143,7 +143,7 @@ fn verification_outcome(signature_valid: bool, result: &solo1::crypto::Attestati
 /// request fails, if the attestation cannot be extracted from the response
 /// (missing attStmt or x5c certificate, or an unsupported attestation
 /// algorithm), or if the signature is invalid or the fingerprint is unknown.
-pub fn cmd_verify(hid: &impl HidDevice, json: bool) -> Result<()> {
+pub fn cmd_verify(hid: &impl HidDevice, json: bool, mut out: impl std::io::Write) -> Result<()> {
     use solo1::crypto::AttestationResult;
     use solo1::crypto::{check_attestation_fingerprint, check_cert_validity, sha256_hex};
 
@@ -183,7 +183,7 @@ pub fn cmd_verify(hid: &impl HidDevice, json: bool) -> Result<()> {
     let outcome = verification_outcome(signature_valid, &result);
 
     if json {
-        use crate::output::{VerifyOutput, print_json};
+        use crate::output::{VerifyOutput, write_json};
         let (device_type, device_name) = if signature_valid {
             match &result {
                 AttestationResult::GenuineConsumer(n) => ("genuine", Some(n.to_string())),
@@ -195,27 +195,32 @@ pub fn cmd_verify(hid: &impl HidDevice, json: bool) -> Result<()> {
             // the certificate may simply have been copied from a genuine key.
             ("invalid", None)
         };
-        print_json(&VerifyOutput {
-            device_type: device_type.to_string(),
-            device_name,
-            fingerprint,
-            spki_fingerprint,
-            cert_expired,
-            signature_valid,
-        })?;
+        write_json(
+            &mut out,
+            &VerifyOutput {
+                device_type: device_type.to_string(),
+                device_name,
+                fingerprint,
+                spki_fingerprint,
+                cert_expired,
+                signature_valid,
+            },
+        )?;
         return outcome;
     }
 
-    outln!("Attestation certificate SHA-256: {fingerprint}");
-    outln!("Attestation certificate SPKI:    {spki_fingerprint}");
+    outln!(out, "Attestation certificate SHA-256: {fingerprint}");
+    outln!(out, "Attestation certificate SPKI:    {spki_fingerprint}");
     if cert_expired {
         outln!(
+            out,
             "WARNING: Attestation certificate has expired. \
              The device may still be genuine but the certificate is no longer valid."
         );
     }
     if !signature_valid {
         outln!(
+            out,
             "FAILED: Attestation signature is invalid. The device did not prove \
              possession of the attestation key matching its certificate; \
              it may be counterfeit."
@@ -224,13 +229,19 @@ pub fn cmd_verify(hid: &impl HidDevice, json: bool) -> Result<()> {
     }
     match result {
         AttestationResult::GenuineConsumer(name) => {
-            outln!("OK: Genuine SoloKeys device: {name}");
+            outln!(out, "OK: Genuine SoloKeys device: {name}");
         }
         AttestationResult::DeveloperDevice(name) => {
-            outln!("WARNING: Developer/non-production device: {name}. Not a genuine consumer key.");
+            outln!(
+                out,
+                "WARNING: Developer/non-production device: {name}. Not a genuine consumer key."
+            );
         }
         AttestationResult::Unknown => {
-            outln!("FAILED: Could not verify device authenticity. Certificate fingerprint not recognised.");
+            outln!(
+                out,
+                "FAILED: Could not verify device authenticity. Certificate fingerprint not recognised."
+            );
         }
     }
 
@@ -449,7 +460,7 @@ mod tests {
         let mc_resp = build_make_credential_response(Some(&auth_data), Some(-7), Some(&sig), Some(&cert_der));
         for json in [true, false] {
             let device = MockDevice::new(vec![Ok(get_info_response()), Ok(mc_resp.clone())]);
-            assert!(cmd_verify(&device, json).is_err());
+            assert!(cmd_verify(&device, json, std::io::sink()).is_err());
         }
     }
 
@@ -473,7 +484,7 @@ mod tests {
         let mc_resp = build_make_credential_response(Some(&auth_data), Some(-7), Some(&sig), Some(&cert_der));
         for json in [true, false] {
             let device = MockDevice::new(vec![Ok(get_info_response()), Ok(mc_resp.clone())]);
-            assert!(cmd_verify(&device, json).is_err());
+            assert!(cmd_verify(&device, json, std::io::sink()).is_err());
         }
     }
 
@@ -488,6 +499,6 @@ mod tests {
             Some(&cert_der),
         );
         let device = MockDevice::new(vec![Ok(get_info_response()), Ok(mc_resp)]);
-        assert!(cmd_verify(&device, true).is_err());
+        assert!(cmd_verify(&device, true, std::io::sink()).is_err());
     }
 }
