@@ -15,6 +15,7 @@
 //! Only the fields that callers need are parsed.
 
 use crate::{Error, Result};
+use sha2::{Digest, Sha256};
 
 /// Flag bit: user present.
 pub const FLAG_UP: u8 = 0x01;
@@ -95,6 +96,12 @@ impl<'a> AuthenticatorData<'a> {
             credential_id,
             trailing: rest,
         })
+    }
+
+    /// True if the rpIdHash is the SHA-256 hash of `rp_id`.
+    #[must_use]
+    pub fn is_for_rp_id(&self, rp_id: &str) -> bool {
+        self.rp_id_hash[..] == Sha256::digest(rp_id.as_bytes())[..]
     }
 }
 
@@ -185,5 +192,16 @@ mod tests {
         data.extend_from_slice(&0xFFFFu16.to_be_bytes());
         data.extend_from_slice(&[1, 2, 3]);
         assert!(AuthenticatorData::parse(&data).is_err());
+    }
+
+    #[test]
+    fn is_for_rp_id_compares_the_sha256_of_the_rp_id() {
+        let mut data = Sha256::digest(b"example.com").to_vec();
+        data.push(FLAG_UP);
+        data.extend_from_slice(&[0, 0, 0, 1]);
+        let ad = AuthenticatorData::parse(&data).unwrap();
+        assert!(ad.is_for_rp_id("example.com"));
+        assert!(!ad.is_for_rp_id("example.org"));
+        assert!(!ad.is_for_rp_id(""));
     }
 }

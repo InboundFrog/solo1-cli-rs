@@ -402,7 +402,7 @@ pub fn ecdh_shared_secret(
 
     let cose_key = int_map([
         (1, cbor_int(2)),    // kty: EC2
-        (3, cbor_int(-7)),   // alg: ES256
+        (3, cbor_int(-25)),  // alg: ECDH-ES+HKDF-256 (CTAP 2.1 6.5.6 value; not the algorithm actually used)
         (-1, cbor_int(1)),   // crv: P-256
         (-2, cbor_bytes(x)), // x
         (-3, cbor_bytes(y)), // y
@@ -418,8 +418,7 @@ pub fn ecdh_shared_secret(
 /// malformed, the `keyAgreement` field is missing or not a CBOR map, its `kty` is not 2
 /// (EC2) or its `crv` is not 1 (P-256), or the device public key is invalid. The `alg`
 /// field is not checked: CTAP 2.1 section 6.5.6 gives -25 for this key "although this is
-/// not the algorithm actually used", and the -25 that the Solo 1 firmware source sends has
-/// not been seen on a real key.
+/// not the algorithm actually used". A Solo Tap with firmware 4.1.5 sent -25.
 pub fn get_key_agreement(hid: &impl HidDevice) -> Result<p256::PublicKey> {
     let get_ka_cbor = create_key_agreement_cbor();
     let response = ctap2_call(hid, 0x06, &get_ka_cbor)?; // authenticatorClientPIN

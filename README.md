@@ -124,7 +124,7 @@ solo key keyboard <DATA>                   # Program keyboard sequence (max 64 b
 solo key probe <HASH_TYPE> <FILE>          # Calculate hash on device (sha256|sha512|rsa2048|ed25519, file <=6144 bytes)
 solo key sign-file <CREDENTIAL_ID> <FILE> [--host <HOST>]
                                            # Sign file with resident credential (ID is hex or base64); writes FILE.sig and FILE.authdata
-solo key update [--firmware FILE.json] [--bypass-strict-flash-checks]
+solo key update [--firmware FILE.json]
                                            # Update firmware (downloads latest if omitted)
 ```
 
@@ -263,11 +263,16 @@ credential. For this reason:
   that holds a client data JSON text gets a signature that a web site for that rpId could take as a
   login.
 
-This is not the `sign-file` of the Python tool (solo1-cli). From its source, not tried on a key: it
-sends the hash with the command number `0x50`, takes the credential ID as base64, and writes only a
-`.sig` file. Here the credential ID is hex or base64 and two files are written. The Solo 1
-firmware 4.1.5 source has no command `0x50`. getAssertion is a standard CTAP2 command, so it works
-with this firmware. So a `.sig` file from this tool is not the output of the Python tool.
+This is not the `sign-file` of the Python tool (solo1-cli). The Python tool sends the hash with the
+vendor command `0x50`. No released Solo 1 firmware has this command. It is only in open pull
+requests that were never merged ([solokeys/solo1#397](https://github.com/solokeys/solo1/pull/397),
+and #583, which builds on it). So the Python `sign-file` fails on a released firmware. This was read
+in the source and not tried on a key. This tool does not support `0x50`. It uses getAssertion, which
+every Solo 1 firmware has. Its signature is over the authenticator data followed by the SHA-256 hash
+of the file. With firmware from #397 the key signs the hash alone, so the signed bytes differ, and a
+`.sig` file from one tool cannot be checked as if it came from the other. The two tools also differ
+in the credential ID (hex or base64 here, base64 there) and in the files they write (`.sig` and
+`.authdata` here, only `.sig` there).
 
 #### Challenge-response
 
@@ -284,7 +289,7 @@ solo key challenge-response <CREDENTIAL_ID> <CHALLENGE> [--host <HOST>]
 ```sh
 # Flash firmware via Solo bootloader (device must be in bootloader mode).
 # Then waits up to --timeout seconds for the key to restart and prints its firmware version.
-solo program bootloader <firmware.json> [--bypass-strict-flash-checks]
+solo program bootloader <firmware.json>
 
 # Flash firmware via ST DFU
 solo program dfu <firmware.hex> [--bypass-strict-flash-checks]
@@ -365,9 +370,15 @@ output.
 - The bootloader enforces **anti-rollback protection**. You cannot install a firmware version
   older than the one on the key.
 - If you run `key update` without `--firmware`, it downloads the latest release.
-- `mergehex`, `program bootloader`, `program dfu` and `key update` refuse firmware data outside the
-  flash, `0x08000000..0x08040000`. The error names the first and last address outside it. Nothing is
-  written. `--bypass-strict-flash-checks` turns the error into a warning and the command goes on.
+- `mergehex` and `program dfu` refuse firmware data outside the flash, `0x08000000..0x08040000`. The
+  error names the first and last address outside it. Nothing is written.
+  `--bypass-strict-flash-checks` turns the error into a warning and the command goes on.
+  `program bootloader` and `key update` check the area below instead and have no such option.
+- `program bootloader` and `key update` also check, before the first write, that all data lies in the area the
+  bootloader accepts for writes: `0x08005000` up to `0x08035FF8` (`0x080367F8` for bootloaders up to 2.5.3). The key
+  refuses other data or writes it to another address. An image that starts inside the area and runs past its end
+  is refused only after the first write has erased the application, which leaves the key in bootloader mode with
+  no application. This check also refuses every address whose top byte is not `0x08`. No option skips it.
 
 ---
 

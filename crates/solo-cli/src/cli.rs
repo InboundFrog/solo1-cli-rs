@@ -168,7 +168,7 @@ pub enum Commands {
     },
 }
 
-/// Flag of every command that writes firmware.
+/// Flag of the commands that write firmware outside the Solo bootloader.
 #[derive(Args, Debug)]
 pub struct FlashChecks {
     /// Go on when firmware data lies outside the flash (0x08000000..0x08040000). It prints a warning instead of an error
@@ -261,6 +261,8 @@ pub enum KeyCommands {
     },
 
     /// Sign a file with a resident credential
+    ///
+    /// Not compatible with `sign-file` of the Python tool, see the README
     SignFile {
         #[arg(help = CREDENTIAL_ID_HELP, value_parser = parse_credential_id)]
         credential_id: CredentialId,
@@ -276,9 +278,6 @@ pub enum KeyCommands {
         /// Path to firmware JSON (default: download latest)
         #[arg(long)]
         firmware: Option<PathBuf>,
-
-        #[command(flatten)]
-        checks: FlashChecks,
     },
 
     /// Credential management
@@ -358,9 +357,6 @@ pub enum ProgramCommands {
     Bootloader {
         /// Path to firmware JSON file
         firmware: PathBuf,
-
-        #[command(flatten)]
-        checks: FlashChecks,
     },
 
     /// Program via ST DFU
@@ -418,6 +414,15 @@ mod tests {
     )]
     use super::{Cli, Commands, CredentialCommands, KeyCommands, parse_credential_id};
     use clap::Parser as _;
+
+    #[test]
+    fn bootloader_writes_have_no_bypass_option() {
+        let flag = "--bypass-strict-flash-checks";
+        assert!(Cli::try_parse_from(["solo", "program", "bootloader", "fw.json", flag]).is_err());
+        assert!(Cli::try_parse_from(["solo", "key", "update", flag]).is_err());
+        Cli::try_parse_from(["solo", "program", "dfu", "fw.hex", flag]).unwrap();
+        Cli::try_parse_from(["solo", "mergehex", "-o", "out.hex", flag, "in.hex"]).unwrap();
+    }
 
     /// Bytes that give `+`, `/`, `-` and `_` in the base64 forms: 0xfb 0xff 0xbf 0xfe.
     const BYTES: [u8; 4] = [0xfb, 0xff, 0xbf, 0xfe];
