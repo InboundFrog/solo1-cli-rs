@@ -618,7 +618,7 @@ fn parse_attestation_key(raw: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     Ok(key)
 }
 
-/// Merge multiple Intel HEX files into one output HEX file.
+/// Merge multiple Intel HEX files and return the merged HEX text.
 ///
 /// Matches the Python reference (operations.py mergehex) which:
 /// 1. Merges all input HEX files (later ones override earlier on overlap)
@@ -639,33 +639,18 @@ fn parse_attestation_key(raw: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 ///   [+40]:  8 bytes cert size (little-endian u64)
 ///   [+48]:  N bytes certificate
 ///
-/// # Errors
-/// Returns [`Error::Firmware`] if only one of `attestation_key` and
-/// `attestation_cert` is provided, an attestation key or certificate file
-/// cannot be read or is invalid (malformed hex key, or a certificate shorter
-/// than 100 bytes), an input HEX file cannot be read or parsed, an address
-/// overflows 32 bits, the merged image would need more than [`MAX_IMAGE_PAGES`]
-/// pages, or the output file cannot be written.
-pub fn merge_hex_files(
-    inputs: &[&Path],
-    output: &Path,
-    attestation_key: Option<&Path>,
-    attestation_cert: Option<&Path>,
-) -> Result<()> {
-    let text = merge_hex_text(inputs, attestation_key, attestation_cert)?;
-    std::fs::write(output, text.as_bytes())?;
-    Ok(())
-}
-
-/// Merge Intel HEX files and return the merged HEX text without writing it.
-///
-/// This does the same work as [`merge_hex_files`], so the caller can choose
-/// how to write the text. That matters when an attestation key was given,
-/// because the text then holds the private key.
+/// This does not write a file, so the caller picks how to write the text.
+/// That matters when an attestation key was given, because the text then
+/// holds the private key.
 ///
 /// # Errors
-/// Returns the same errors as [`merge_hex_files`], except those for writing
-/// the output file.
+/// Returns [`Error::Io`] if an attestation key or certificate file, or an
+/// input HEX file, cannot be read. Returns [`Error::Firmware`] if only one of
+/// `attestation_key` and `attestation_cert` is provided, an attestation key
+/// or certificate is invalid (malformed hex key, or a certificate shorter
+/// than 100 bytes), an input HEX file cannot be parsed, an address overflows
+/// 32 bits, or the merged image would need more than [`MAX_IMAGE_PAGES`]
+/// pages.
 pub fn merge_hex_text(
     inputs: &[&Path],
     attestation_key: Option<&Path>,
