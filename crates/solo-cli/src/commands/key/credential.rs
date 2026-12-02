@@ -245,7 +245,7 @@ fn public_key_pem_or_warn(cred: &RpCredential, rp_id: &str) -> Option<String> {
     };
     result
         .map_err(|e| {
-            eprintln!(
+            crate::errln!(
                 "Warning: public key of user '{}' at '{rp_id}' not read: {e}",
                 cred.user_name
             );

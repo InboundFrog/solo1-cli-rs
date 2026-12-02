@@ -153,7 +153,7 @@ pub fn cmd_verify(hid: &impl HidDevice, json: bool) -> Result<()> {
     // If a PIN is set, get a PIN token and compute pinUvAuthParam.
     let pin_uv_auth = solo_ctap2::maybe_pin_uv_auth(hid, &client_data_hash, crate::commands::key::common::prompt_pin)?;
 
-    eprintln!("Please press the button on your Solo key");
+    crate::errln!("Please press the button on your Solo key");
 
     // Build a makeCredential request for rp "solokeys.com" and user "verify".
     let cbor_request = solo_ctap2::build_make_credential("solokeys.com", "verify", &client_data_hash, pin_uv_auth, []);
