@@ -363,10 +363,7 @@ fn enumerate_credentials_for_rp(
 /// Returns an error if no PIN is set on the device, if acquiring a PIN token
 /// fails, if any credential-management request fails, or if a response is
 /// malformed.
-pub fn cmd_credential_ls(hid: &impl HidDevice, json: bool) -> Result<()> {
-    use crate::output::{CredentialEntry, CredentialListOutput, print_json};
-    use base64::Engine as _;
-
+pub fn cmd_credential_ls(hid: &impl HidDevice, json: bool, out: impl std::io::Write) -> Result<()> {
     // ── Pre-check: ensure a PIN has been set on the device ──────────────
     if !get_info_client_pin_set(hid)? {
         return Err(SoloError::ProtocolError(
@@ -376,16 +373,23 @@ pub fn cmd_credential_ls(hid: &impl HidDevice, json: bool) -> Result<()> {
 
     // ── Step 0: get PIN token ────────────────────────────────────────────
     let pin_token = common::prompt_and_get_pin_token(hid)?;
-    let pin_token = pin_token.as_slice();
+    list_credentials(hid, pin_token.as_slice(), json, out)
+}
+
+/// Steps 1 and 2 of `credential ls`: enumerate the relying parties and their
+/// credentials with `pin_token`, and write the list to `out`.
+fn list_credentials(hid: &impl HidDevice, pin_token: &[u8], json: bool, mut out: impl std::io::Write) -> Result<()> {
+    use crate::output::{CredentialEntry, CredentialListOutput, write_json};
+    use base64::Engine as _;
 
     // ── Step 1: enumerate all relying parties ────────────────────────────
     let rps = enumerate_rps(hid, pin_token)?;
 
     if rps.is_empty() {
         if json {
-            return print_json(&CredentialListOutput { credentials: vec![] });
+            return write_json(&mut out, &CredentialListOutput { credentials: vec![] });
         }
-        outln!("No resident credentials on this device.");
+        outln!(out, "No resident credentials on this device.");
         return Ok(());
     }
 
@@ -404,13 +408,19 @@ pub fn cmd_credential_ls(hid: &impl HidDevice, json: bool) -> Result<()> {
     }
 
     if json {
-        return print_json(&CredentialListOutput { credentials: entries });
+        return write_json(&mut out, &CredentialListOutput { credentials: entries });
     }
 
-    outln!("{:<32} {:<24} Credential ID (base64)", "Relying Party", "Username");
-    outln!("{}", "-".repeat(90));
+    outln!(out, "{:<32} {:<24} Credential ID (base64)", "Relying Party", "Username");
+    outln!(out, "{}", "-".repeat(90));
     for entry in &entries {
-        outln!("{:<32} {:<24} {}", entry.rp_id, entry.user_name, entry.credential_id);
+        outln!(
+            out,
+            "{:<32} {:<24} {}",
+            entry.rp_id,
+            entry.user_name,
+            entry.credential_id
+        );
     }
 
     Ok(())
@@ -534,7 +544,7 @@ mod tests {
         clippy::as_conversions,
         clippy::cast_possible_truncation
     )]
-    use super::enumerate_credentials_for_rp;
+    use super::{enumerate_credentials_for_rp, list_credentials};
     use crate::error::SoloError;
     use base64::Engine as _;
     use ciborium::value::Value;
@@ -793,5 +803,64 @@ mod tests {
         assert_eq!(v["pin_uv_auth_protocols"], serde_json::json!([1]));
         assert_eq!(v["remaining_discoverable_credentials"], serde_json::Value::Null);
         assert_eq!(out.last(), Some(&b'\n'));
+    }
+
+    /// Runs `list_credentials` on a device that answers `answers` in order.
+    fn list(answers: Vec<Vec<u8>>, json: bool) -> String {
+        let pin_token: [u8; 32] = rand::random();
+        let device = MockDevice::new(answers.into_iter().map(Ok).collect());
+        let mut out = Vec::new();
+        list_credentials(&device, &pin_token, json, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    /// One RP "example.com" with one credential for "alice" and id [0xfb, 0xff].
+    fn one_credential() -> Vec<Vec<u8>> {
+        vec![
+            answer(vec![
+                (0x03, Value::Map(vec![(text("id"), text("example.com"))])),
+                (0x04, Value::Bytes(vec![0x55; 32])),
+                (0x05, Value::Integer(1u64.into())),
+            ]),
+            answer(vec![
+                (0x06, user(Some("alice"))),
+                (0x07, descriptor(Value::Bytes(vec![0xfb, 0xff]))),
+            ]),
+        ]
+    }
+
+    #[test]
+    fn credential_ls_empty_text_and_json() {
+        assert_eq!(
+            list(vec![vec![0x00]], false),
+            "No resident credentials on this device.\n"
+        );
+        let out = list(vec![vec![0x00]], true);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v, serde_json::json!({ "credentials": [] }));
+        assert!(out.ends_with('\n'));
+    }
+
+    #[test]
+    fn credential_ls_text_table() {
+        let expected = format!(
+            "{:<32} {:<24} Credential ID (base64)\n{}\n{:<32} {:<24} +/8=\n",
+            "Relying Party",
+            "Username",
+            "-".repeat(90),
+            "example.com",
+            "alice"
+        );
+        assert_eq!(list(one_credential(), false), expected);
+    }
+
+    #[test]
+    fn credential_ls_json_entry() {
+        let v: serde_json::Value = serde_json::from_str(&list(one_credential(), true)).unwrap();
+        let e = &v["credentials"][0];
+        assert_eq!(v["credentials"].as_array().unwrap().len(), 1);
+        assert_eq!(e["rp_id"], "example.com");
+        assert_eq!(e["user_name"], "alice");
+        assert_eq!(e["credential_id"], "+/8=");
     }
 }

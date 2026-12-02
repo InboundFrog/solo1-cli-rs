@@ -303,7 +303,7 @@ fn run_key_command(
                 key::credential::cmd_credential_info(hid, json, out)?;
             }
             CredentialCommands::Ls => {
-                key::credential::cmd_credential_ls(hid, json)?;
+                key::credential::cmd_credential_ls(hid, json, out)?;
             }
             CredentialCommands::Rm {
                 credential_id,
