@@ -1,4 +1,4 @@
-/// `program` subcommand: bootloader, DFU.
+//! `program` subcommand: bootloader, DFU.
 use std::path::Path;
 use std::time::Duration;
 
