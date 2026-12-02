@@ -263,11 +263,16 @@ credential. For this reason:
   that holds a client data JSON text gets a signature that a web site for that rpId could take as a
   login.
 
-This is not the `sign-file` of the Python tool (solo1-cli). From its source, not tried on a key: it
-sends the hash with the command number `0x50`, takes the credential ID as base64, and writes only a
-`.sig` file. Here the credential ID is hex or base64 and two files are written. The Solo 1
-firmware 4.1.5 source has no command `0x50`. getAssertion is a standard CTAP2 command, so it works
-with this firmware. So a `.sig` file from this tool is not the output of the Python tool.
+This is not the `sign-file` of the Python tool (solo1-cli). The Python tool sends the hash with the
+vendor command `0x50`. No released Solo 1 firmware has this command. It is only in open pull
+requests that were never merged ([solokeys/solo1#397](https://github.com/solokeys/solo1/pull/397),
+and #583, which builds on it). So the Python `sign-file` fails on a released firmware. This was read
+in the source and not tried on a key. This tool does not support `0x50`. It uses getAssertion, which
+every Solo 1 firmware has. Its signature is over the authenticator data followed by the SHA-256 hash
+of the file. With firmware from #397 the key signs the hash alone, so the signed bytes differ, and a
+`.sig` file from one tool cannot be checked as if it came from the other. The two tools also differ
+in the credential ID (hex or base64 here, base64 there) and in the files they write (`.sig` and
+`.authdata` here, only `.sig` there).
 
 #### Challenge-response
 
