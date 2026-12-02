@@ -925,6 +925,63 @@ pub fn is_firmware_asset(name: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
 }
 
+/// Check that every byte of the firmware lies in the flash, `FLASH_BASE` up to
+/// but not including `flash_addr(FLASH_PAGES)` (`0x0800_0000..0x0804_0000`).
+///
+/// `segments` are `(start_address, length)` pairs. It runs before anything is
+/// written, for every path that writes firmware.
+///
+/// If a byte lies outside, this returns [`Error::Firmware`] that names the first
+/// and the last address outside the flash and `--bypass-strict-flash-checks`.
+/// With `bypass` it logs the same text with `log::warn!` and returns `Ok`.
+///
+/// # Errors
+/// Returns [`Error::Firmware`] if a byte lies outside the flash and `bypass` is
+/// false, or if a segment overflows the 32-bit address space.
+pub fn check_flash_range(segments: impl IntoIterator<Item = (u32, usize)>, bypass: bool) -> Result<()> {
+    let flash_end = flash_addr(FLASH_PAGES);
+    // First and last address outside the flash.
+    let mut outside: Option<(u32, u32)> = None;
+    let mut note = |first: u32, last: u32| {
+        let (lo, hi) = outside.unwrap_or((first, last));
+        outside = Some((lo.min(first), hi.max(last)));
+    };
+    for (start, len) in segments {
+        let len = u32::try_from(len).map_err(|_| Error::Firmware(format!("Firmware at 0x{start:08X} is too long")))?;
+        if len == 0 {
+            continue;
+        }
+        let last = start
+            .checked_add(len)
+            .and_then(|end| end.checked_sub(1))
+            .ok_or_else(|| {
+                Error::Firmware(format!(
+                    "Firmware at 0x{start:08X} ({len} bytes) overflows the 32-bit address space"
+                ))
+            })?;
+        if start < FLASH_BASE {
+            note(start, last.min(FLASH_BASE.saturating_sub(1)));
+        }
+        if last >= flash_end {
+            note(start.max(flash_end), last);
+        }
+    }
+    let Some((first, last)) = outside else {
+        return Ok(());
+    };
+    let text = format!(
+        "Firmware data lies outside the flash (0x{FLASH_BASE:08X}..0x{flash_end:08X}): \
+         first address outside 0x{first:08X}, last address outside 0x{last:08X}. \
+         Use --bypass-strict-flash-checks to go on anyway."
+    );
+    if bypass {
+        log::warn!("{text}");
+        Ok(())
+    } else {
+        Err(Error::Firmware(text))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -937,6 +994,40 @@ mod tests {
         clippy::cast_possible_truncation
     )]
     use super::*;
+
+    #[test]
+    fn check_flash_range_accepts_the_whole_flash() {
+        check_flash_range([(FLASH_BASE, 0x4_0000)], false).unwrap();
+        check_flash_range([(0x0803_FFFF, 1)], false).unwrap();
+        check_flash_range([(0x0804_0000, 0)], false).unwrap();
+        check_flash_range([], false).unwrap();
+    }
+
+    #[test]
+    fn check_flash_range_names_first_and_last_outside() {
+        let err = check_flash_range([(0x0803_FFFF, 1), (0x0804_0000, 1)], false).unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("first address outside 0x08040000"), "{text}");
+        assert!(text.contains("last address outside 0x08040000"), "{text}");
+        assert!(text.contains("--bypass-strict-flash-checks"), "{text}");
+        // Below the flash, above it, and a segment that crosses an edge.
+        let text = check_flash_range([(0x07FF_FFF0, 0x20), (0x0803_FFF0, 0x20), (0x0900_0000, 4)], false)
+            .unwrap_err()
+            .to_string();
+        assert!(text.contains("first address outside 0x07FFFFF0"), "{text}");
+        assert!(text.contains("last address outside 0x09000003"), "{text}");
+    }
+
+    #[test]
+    fn check_flash_range_bypass_is_ok() {
+        check_flash_range([(0x0804_0000, 1)], true).unwrap();
+        check_flash_range([(0x0000_0000, 1)], true).unwrap();
+    }
+
+    #[test]
+    fn check_flash_range_rejects_overflow() {
+        check_flash_range([(u32::MAX, 2)], true).unwrap_err();
+    }
 
     #[test]
     fn test_firmware_version_parse() {
