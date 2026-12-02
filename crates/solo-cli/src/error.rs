@@ -26,7 +26,7 @@ pub enum SoloError {
     AuthenticatorError {
         step: &'static str,
         code: u8,
-        message: &'static str,
+        message: String,
     },
 
     #[error("Malformed response from device: {0}")]
@@ -111,9 +111,11 @@ impl From<solo_ctap2::Error> for SoloError {
     fn from(e: solo_ctap2::Error) -> Self {
         match e {
             solo_ctap2::Error::Transport(t) => t.into(),
-            solo_ctap2::Error::Authenticator { step, code, message } => {
-                Self::AuthenticatorError { step, code, message }
-            }
+            solo_ctap2::Error::Authenticator { step, code, message } => Self::AuthenticatorError {
+                step,
+                code,
+                message: message.to_owned(),
+            },
             solo_ctap2::Error::CborSer(e) => Self::CborSerError(e),
             solo_ctap2::Error::CborDe(e) => Self::CborDeError(e),
             solo_ctap2::Error::MalformedResponse(m) => Self::MalformedResponse(m),
