@@ -1,3 +1,4 @@
+use super::common::with_host_hint;
 use crate::error::{Result, SoloError};
 use crate::output::{MakeCredentialOutput, print_json, write_json};
 use p256::elliptic_curve::Generate;
@@ -298,7 +299,7 @@ pub fn cmd_challenge_response(
     let ga_response = solo_ctap2::ctap2_call(hid, 0x02, &get_assertion_cbor)?;
 
     // ── Step 8: Parse authData from getAssertion response ────────────────────
-    let ga_pairs = parse_cbor_map_response(&ga_response, "getAssertion")?;
+    let ga_pairs = parse_cbor_map_response(&ga_response, "getAssertion").map_err(|e| with_host_hint(e.into(), host))?;
 
     // authData is at key 0x02 in the getAssertion response
     let Some(Value::Bytes(auth_data)) = find_int_key(&ga_pairs, 0x02) else {
@@ -769,6 +770,30 @@ mod tests {
         // Pretty JSON with the id first, then the key.
         assert!(
             text.starts_with("{\n  \"credential_id\": \"abcd\",\n  \"public_key_pem\": "),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn test_challenge_response_no_credentials_hints_at_host() {
+        use p256::elliptic_curve::Generate;
+        use solo_ctaphid::mock::MockDevice;
+        let dev_key = p256::SecretKey::generate().public_key();
+        let mut ka = vec![0x00];
+        ciborium::ser::into_writer(
+            &Value::Map(vec![(
+                Value::Integer(1u64.into()),
+                Value::Map(cose_pairs_from_pub(&dev_key)),
+            )]),
+            &mut ka,
+        )
+        .unwrap();
+        let device = MockDevice::new(vec![Ok(ka), Ok(vec![0x2E])]);
+        let err = cmd_challenge_response(&device, &[0xab], "secret", "other.example", false).unwrap_err();
+        assert!(matches!(err, SoloError::AuthenticatorError { code: 0x2E, .. }), "{err}");
+        let text = err.to_string();
+        assert!(
+            text.ends_with("no credentials for this id and host 'other.example'. Was it made with another --host?"),
             "{text}"
         );
     }
