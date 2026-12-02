@@ -154,7 +154,7 @@ pub const SIGN_FILE_RP_ID: &str = "solokeys.dev";
 /// Returns an error if the file cannot be read, if the getAssertion request fails, if the
 /// response is missing the authData or the signature, if the authData is malformed, is not
 /// for `host` or lacks the user-present flag (no file is written then), if writing the
-/// `.sig` or `.authdata` file fails, or if writing to `out` or `err` fails.
+/// `.sig` or `.authdata` file fails, or if writing to `out` fails.
 pub fn cmd_sign_file(
     hid: &impl HidDevice,
     credential_id: &[u8],
@@ -174,11 +174,11 @@ pub fn cmd_sign_file(
     // The hash line is data in text mode. In JSON mode the hash is in the object.
     let hash_line = format!("{}  {}", hex::encode(&file_hash), filename.display());
     if json {
-        writeln!(err, "{hash_line}")?;
+        let _ = writeln!(err, "{hash_line}");
     } else {
         outln!(out, "{hash_line}");
     }
-    writeln!(err, "Please press the button on your Solo key")?;
+    let _ = writeln!(err, "Please press the button on your Solo key");
 
     // Build the CTAP2 getAssertion CBOR request map:
     //   0x01: rpId  (must be the same rp that made the credential)
@@ -285,14 +285,15 @@ fn check_ga_response(
         }
     };
 
+    // A failed stderr write must not stop the signature from being saved.
     // Save raw signature to {filename}.sig
     let sig_path = with_suffix(filename, ".sig");
-    writeln!(err, "Saving signature to {}", sig_path.display())?;
+    let _ = writeln!(err, "Saving signature to {}", sig_path.display());
     std::fs::write(&sig_path, &signature).map_err(io_with_path(&sig_path))?;
 
     // Save raw authData to {filename}.authdata
     let authdata_path = with_suffix(filename, ".authdata");
-    writeln!(err, "Saving authenticator data to {}", authdata_path.display())?;
+    let _ = writeln!(err, "Saving authenticator data to {}", authdata_path.display());
     std::fs::write(&authdata_path, auth_data).map_err(io_with_path(&authdata_path))?;
 
     // Print hex signature (or the JSON object) to stdout
@@ -483,6 +484,40 @@ mod tests {
         assert_eq!(std::fs::read(with_suffix(&path, ".authdata")).unwrap(), auth_data);
     }
 
+    /// A stderr writer that always fails.
+    struct FailingWriter;
+    impl Write for FailingWriter {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+    }
+
+    /// A failed stderr write does not stop the files from being written.
+    #[test]
+    fn test_check_ga_response_ignores_stderr_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.bin");
+        std::fs::write(&path, b"test data\n").unwrap();
+        let auth_data = auth_data_for("example.com");
+        let mut out = Vec::new();
+        check_ga_response(
+            &ga_response(Some(&auth_data), Some(&[0xAA, 0xBB])),
+            "example.com",
+            &path,
+            &[0; 32],
+            false,
+            &mut out,
+            &mut FailingWriter,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(with_suffix(&path, ".sig")).unwrap(), vec![0xAA, 0xBB]);
+        assert_eq!(std::fs::read(with_suffix(&path, ".authdata")).unwrap(), auth_data);
+        assert_eq!(out, b"aabb\n");
+    }
+
     #[test]
     fn test_check_ga_response_missing_authdata_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -641,6 +676,33 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         cmd_sign_file(&device, &[0xab, 0xcd], SIGN_FILE_RP_ID, path, json, &mut out, &mut err).unwrap();
         (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+    }
+
+    /// A failed stderr write does not stop `cmd_sign_file`, before or after the button press.
+    #[test]
+    fn test_sign_file_ignores_stderr_failure() {
+        use solo_ctaphid::mock::MockDevice;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.bin");
+        std::fs::write(&path, b"test data\n").unwrap();
+        let auth_data = auth_data_for(SIGN_FILE_RP_ID);
+        let device = MockDevice::new(vec![Ok(ga_response(Some(&auth_data), Some(&[0xAA, 0xBB])))]);
+        let mut out = Vec::new();
+        // JSON mode, so the hash line also goes to `err`.
+        cmd_sign_file(
+            &device,
+            &[1],
+            SIGN_FILE_RP_ID,
+            &path,
+            true,
+            &mut out,
+            &mut FailingWriter,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(with_suffix(&path, ".sig")).unwrap(), vec![0xAA, 0xBB]);
+        assert_eq!(std::fs::read(with_suffix(&path, ".authdata")).unwrap(), auth_data);
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["signature"], "aabb");
     }
 
     #[test]

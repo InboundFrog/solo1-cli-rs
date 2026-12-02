@@ -84,6 +84,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `solo key sign-file` no longer stops when writing to stderr fails (for example a closed pipe). Before, it could exit
+  before it wrote the `.sig` and `.authdata` files, and the signature from the key was lost. (#316)
 - `solo program bootloader` and `solo key update` now check, after they read the bootloader version and before the
   first write, that all firmware data lies in the area the bootloader accepts for writes: `0x08005000` up to
   `0x08035FF8` (`0x080367F8` for bootloaders up to 2.5.3). Before, an image that started inside the area and ran past
