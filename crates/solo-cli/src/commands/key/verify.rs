@@ -301,14 +301,19 @@ mod tests {
     ///
     /// Returns `(cert_der, auth_data, sig_der)`.
     fn make_signed_attestation(client_data_hash: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        make_signed_attestation_with(client_data_hash, &rcgen::CertificateParams::default())
+    }
+
+    fn make_signed_attestation_with(
+        client_data_hash: &[u8],
+        params: &rcgen::CertificateParams,
+    ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         use p256::ecdsa::{DerSignature, SigningKey, signature::Signer};
         use p256::pkcs8::DecodePrivateKey;
-        use rcgen::{CertificateParams, KeyPair};
+        use rcgen::KeyPair;
 
         let key_pair = KeyPair::generate().expect("key gen failed");
-        let cert = CertificateParams::default()
-            .self_signed(&key_pair)
-            .expect("self_signed failed");
+        let cert = params.self_signed(&key_pair).expect("self_signed failed");
         let signing_key = SigningKey::from_pkcs8_pem(&key_pair.serialize_pem()).expect("key load failed");
 
         let auth_data: Vec<u8> = (0u8..37).collect();
@@ -558,5 +563,41 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["device_type"], "invalid");
         assert_eq!(v["signature_valid"], false);
+    }
+
+    #[test]
+    fn cmd_verify_text_warns_about_an_expired_certificate() {
+        let mut params = rcgen::CertificateParams::default();
+        params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+        let hash = verify_client_data_hash();
+        let (cert_der, auth_data, sig) = make_signed_attestation_with(&hash, &params);
+        let mc_resp = build_make_credential_response(Some(&auth_data), Some(-7), Some(&sig), Some(&cert_der));
+        let device = MockDevice::new(vec![Ok(get_info_response()), Ok(mc_resp)]);
+        let mut out = Vec::new();
+        assert!(cmd_verify(&device, false, &mut out).is_err());
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(
+            out.lines().nth(2),
+            Some(
+                "WARNING: Attestation certificate has expired. The device may still be genuine but the certificate is no longer valid."
+            ),
+            "{out}"
+        );
+
+        // JSON: the same fact is the cert_expired field.
+        let device = MockDevice::new(vec![
+            Ok(get_info_response()),
+            Ok(build_make_credential_response(
+                Some(&auth_data),
+                Some(-7),
+                Some(&sig),
+                Some(&cert_der),
+            )),
+        ]);
+        let mut out = Vec::new();
+        assert!(cmd_verify(&device, true, &mut out).is_err());
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["cert_expired"], true);
     }
 }
