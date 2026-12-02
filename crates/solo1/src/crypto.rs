@@ -177,7 +177,8 @@ pub fn check_attestation_fingerprint(cert_der: &[u8]) -> AttestationResult {
 /// `firmware.rs`.
 ///
 /// A test computes it from that certificate. It is the same value as
-/// `SOLO_TAP_SPKI_FINGERPRINT`.
+/// `SOLO_TAP_SPKI_FINGERPRINT`. The older Solo <= v3.0.0 certificate
+/// (`SOLO_V3_ATTESTATION_CERT`) has the same key, so it has the same value.
 pub const SOLO_SPKI_FINGERPRINT: &str = "6b50560fef4c768b6e9a7a7749415a7c01d39842be3e4f7b8e859ba2a4be7049";
 
 /// Solo Tap.
@@ -636,6 +637,18 @@ mod tests {
         );
         // The Solo Tap value in this file is the same.
         assert_eq!(SOLO_TAP_SPKI_FINGERPRINT, SOLO_SPKI_FINGERPRINT);
+    }
+
+    #[test]
+    fn solo_v3_spki_fingerprint_matches_solo_v3_cert() {
+        use crate::firmware::SOLO_V3_ATTESTATION_CERT;
+        // The cert is the one behind SOLO_V3_FINGERPRINT.
+        assert_eq!(sha256_hex(SOLO_V3_ATTESTATION_CERT), SOLO_V3_FINGERPRINT);
+        // The key is the same as in the newer Solo 1 certificate.
+        assert_eq!(
+            extract_spki_fingerprint(SOLO_V3_ATTESTATION_CERT).expect("spki extract failed"),
+            SOLO_SPKI_FINGERPRINT
+        );
     }
 
     #[test]

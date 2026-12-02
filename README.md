@@ -410,7 +410,7 @@ attestation certificate with known fingerprints. It computes two kinds of finger
 | Solo Tap             | `6b50560fef4c768b6e9a7a7749415a7c01d39842be3e4f7b8e859ba2a4be7049`              |
 | Solo 1               | `6b50560fef4c768b6e9a7a7749415a7c01d39842be3e4f7b8e859ba2a4be7049`              |
 | Solo Mu              | not yet collected                                                               |
-| Solo ≤v3.0.0         | not yet collected                                                               |
+| Solo ≤v3.0.0         | `6b50560fef4c768b6e9a7a7749415a7c01d39842be3e4f7b8e859ba2a4be7049`              |
 | Solo Hacker          | `ac2fb933d680b1f427be5f197856c0ef827b8987d3b5d9546d8030ad8b8e8ac5`              |
 | Emulation/simulation | not yet collected                                                               |
 
@@ -419,7 +419,8 @@ with its own `--attestation-cert` has a different value.
 
 The Solo 1 value is from the certificate in the solokeys/solo1 firmware source
 (`targets/stm32l432/src/attestation.c`, tag 4.1.5). The Solo Tap value is the same
-string. The Tap certificate itself has not been found in public data, so the Tap value
+string. The Solo ≤v3.0.0 value is from the same file at tag 3.0.0 and is also the same
+string: that certificate was reissued with the same key. The Tap certificate itself has not been found in public data, so the Tap value
 is not checked here.
 
 To get a missing value, run `solo key verify --json` with a real key. Read the
