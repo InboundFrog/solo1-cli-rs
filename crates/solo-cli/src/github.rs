@@ -6,6 +6,9 @@ use serde::Deserialize;
 
 use crate::error::{Result, SoloError};
 
+/// Where the releases API lives.
+pub const GITHUB_API: &str = "https://api.github.com";
+
 /// Time allowed to open a connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -121,14 +124,15 @@ fn get_limited_with(url: &str, request_timeout: Duration) -> Result<Vec<u8>> {
     read_limited(resp, MAX_DOWNLOAD_BYTES)
 }
 
-/// Fetch the latest release of `repo` (`owner/name`) from GitHub.
+/// Fetch the latest release of `repo` (`owner/name`) from the GitHub API at `base_url`.
+/// A test can pass a local server as `base_url`.
 ///
 /// # Errors
 /// Returns [`SoloError::NetworkError`] if the HTTP client cannot be built, the
 /// request fails, the HTTP status is not a success, the body is over the size
 /// limit, or the body is not valid release JSON.
-pub fn fetch_latest_release(repo: &str) -> Result<GithubRelease> {
-    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+pub fn fetch_latest_release(base_url: &str, repo: &str) -> Result<GithubRelease> {
+    let url = format!("{base_url}/repos/{repo}/releases/latest");
     let body = get_limited(&url)?;
     serde_json::from_slice(&body).map_err(|e| SoloError::NetworkError(format!("Failed to parse release JSON: {e}")))
 }
