@@ -91,12 +91,14 @@ fn run(cli: Cli) -> error::Result<()> {
             output,
             attestation_key,
             attestation_cert,
+            checks,
         } => {
             top::cmd_mergehex(
                 &inputs,
                 &output,
                 attestation_key.as_deref(),
                 attestation_cert.as_deref(),
+                checks.bypass,
             )?;
         }
 
@@ -197,6 +199,20 @@ fn sign_file_to_stdio(
     )
 }
 
+/// `key update`. A function of its own because `run_key_command` is at the line limit.
+fn run_key_update(
+    key: &Key,
+    serial: Option<&str>,
+    firmware: Option<&std::path::Path>,
+    timeout: std::time::Duration,
+    bypass_strict_flash_checks: bool,
+) -> error::Result<()> {
+    key.require(Model::Solo1, "key update")?;
+    let reopen = serial_for_reopen(serial, key.hid.info());
+    key::cmd_update(&key.hid, firmware, reopen, timeout, bypass_strict_flash_checks)?;
+    Ok(())
+}
+
 fn run_key_command(
     serial: Option<&str>,
     cmd: KeyCommands,
@@ -290,9 +306,8 @@ fn run_key_command(
             sign_file_to_stdio(hid, &credential_id, &host, &filename, json)?;
         }
 
-        KeyCommands::Update { firmware } => {
-            key.require(Model::Solo1, "key update")?;
-            key::cmd_update(hid, firmware.as_deref(), serial_for_reopen(serial, hid.info()), timeout)?;
+        KeyCommands::Update { firmware, checks } => {
+            run_key_update(&key, serial, firmware.as_deref(), timeout, checks.bypass)?;
         }
 
         KeyCommands::Credential { command } => match command {
@@ -324,15 +339,15 @@ fn run_key_command(
 
 fn run_program_command(serial: Option<&str>, cmd: ProgramCommands, timeout: std::time::Duration) -> error::Result<()> {
     match cmd {
-        ProgramCommands::Bootloader { firmware } => {
+        ProgramCommands::Bootloader { firmware, checks } => {
             let hid = solo1::open(serial, timeout)?;
             let reopen = serial_for_reopen(serial, hid.info()).map(str::to_owned);
-            program::cmd_program_bootloader(hid, &firmware, reopen.as_deref(), timeout)?;
+            program::cmd_program_bootloader(hid, &firmware, reopen.as_deref(), timeout, checks.bypass)?;
         }
 
-        ProgramCommands::Dfu { firmware } => {
+        ProgramCommands::Dfu { firmware, checks } => {
             // DFU uses libusb directly, not HID. `--serial` is the USB serial of the ST DFU device.
-            program::cmd_program_dfu(&firmware, serial)?;
+            program::cmd_program_dfu(&firmware, serial, checks.bypass)?;
         }
 
         // A device in ST DFU mode is not a HID device, so do not open one.

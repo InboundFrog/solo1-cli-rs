@@ -143,6 +143,9 @@ pub enum Commands {
         /// Attestation certificate file
         #[arg(long)]
         attestation_cert: Option<PathBuf>,
+
+        #[command(flatten)]
+        checks: FlashChecks,
     },
 
     /// List connected Solo devices
@@ -163,6 +166,14 @@ pub enum Commands {
         /// Serial port path
         port: String,
     },
+}
+
+/// Flag of every command that writes firmware.
+#[derive(Args, Debug)]
+pub struct FlashChecks {
+    /// Go on when firmware data lies outside the flash (0x08000000..0x08040000). It prints a warning instead of an error
+    #[arg(long = "bypass-strict-flash-checks")]
+    pub bypass: bool,
 }
 
 /// Key subcommand with optional device selection.
@@ -265,6 +276,9 @@ pub enum KeyCommands {
         /// Path to firmware JSON (default: download latest)
         #[arg(long)]
         firmware: Option<PathBuf>,
+
+        #[command(flatten)]
+        checks: FlashChecks,
     },
 
     /// Credential management
@@ -344,12 +358,18 @@ pub enum ProgramCommands {
     Bootloader {
         /// Path to firmware JSON file
         firmware: PathBuf,
+
+        #[command(flatten)]
+        checks: FlashChecks,
     },
 
     /// Program via ST DFU
     Dfu {
         /// Path to firmware HEX file
         firmware: PathBuf,
+
+        #[command(flatten)]
+        checks: FlashChecks,
     },
 
     /// Auxiliary bootloader commands

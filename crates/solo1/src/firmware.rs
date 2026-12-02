@@ -448,7 +448,8 @@ const IMAGE_PAGE_LEN: usize = 256;
 /// The STM32L432 flash is `FLASH_PAGES * FLASH_PAGE_SIZE` = 256 KiB, which is
 /// 1024 image pages. The bootloader, the firmware and the attestation data all
 /// fit in that. The limit is 4 times that, so that a file with some data
-/// outside the flash (for example option bytes) still merges. At about 538
+/// outside the flash (for example option bytes) can still merge when
+/// `--bypass-strict-flash-checks` is given. At about 538
 /// bytes per page, a full image takes about 2 MiB of memory. Without this
 /// limit, files far apart cost 538 bytes for each byte they hold.
 const MAX_IMAGE_PAGES: usize = 4 * 1024;
@@ -650,11 +651,13 @@ fn parse_attestation_key(raw: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 /// or certificate is invalid (malformed hex key, or a certificate shorter
 /// than 100 bytes), an input HEX file cannot be parsed, an address overflows
 /// 32 bits, or the merged image would need more than [`MAX_IMAGE_PAGES`]
-/// pages.
+/// pages, or data lies outside the flash and `bypass_strict_flash_checks` is
+/// false (see [`check_flash_range`]).
 pub fn merge_hex_text(
     inputs: &[&Path],
     attestation_key: Option<&Path>,
     attestation_cert: Option<&Path>,
+    bypass_strict_flash_checks: bool,
 ) -> Result<Zeroizing<String>> {
     // APPLICATION_END_PAGE_COUNT = 20 (default, for new bootloader)
     const APPLICATION_END_PAGE_COUNT: u32 = 20;
@@ -716,6 +719,10 @@ pub fn merge_hex_text(
 
     // Join consecutive addresses into segments for HEX output
     let segments = image.segments();
+    check_flash_range(
+        segments.iter().map(|(addr, data)| (*addr, data.len())),
+        bypass_strict_flash_checks,
+    )?;
     hex_text(&segments).map(Zeroizing::new)
 }
 
@@ -927,6 +934,63 @@ pub fn is_firmware_asset(name: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
 }
 
+/// Check that every byte of the firmware lies in the flash, `FLASH_BASE` up to
+/// but not including `flash_addr(FLASH_PAGES)` (`0x0800_0000..0x0804_0000`).
+///
+/// `segments` are `(start_address, length)` pairs. It runs before anything is
+/// written, for every path that writes firmware.
+///
+/// If a byte lies outside, this returns [`Error::Firmware`] that names the first
+/// and the last address outside the flash and `--bypass-strict-flash-checks`.
+/// With `bypass` it logs the same text with `log::warn!` and returns `Ok`.
+///
+/// # Errors
+/// Returns [`Error::Firmware`] if a byte lies outside the flash and `bypass` is
+/// false, or if a segment overflows the 32-bit address space.
+pub fn check_flash_range(segments: impl IntoIterator<Item = (u32, usize)>, bypass: bool) -> Result<()> {
+    let flash_end = flash_addr(FLASH_PAGES);
+    // First and last address outside the flash.
+    let mut outside: Option<(u32, u32)> = None;
+    let mut note = |first: u32, last: u32| {
+        let (lo, hi) = outside.unwrap_or((first, last));
+        outside = Some((lo.min(first), hi.max(last)));
+    };
+    for (start, len) in segments {
+        let len = u32::try_from(len).map_err(|_| Error::Firmware(format!("Firmware at 0x{start:08X} is too long")))?;
+        if len == 0 {
+            continue;
+        }
+        let last = start
+            .checked_add(len)
+            .and_then(|end| end.checked_sub(1))
+            .ok_or_else(|| {
+                Error::Firmware(format!(
+                    "Firmware at 0x{start:08X} ({len} bytes) overflows the 32-bit address space"
+                ))
+            })?;
+        if start < FLASH_BASE {
+            note(start, last.min(FLASH_BASE.saturating_sub(1)));
+        }
+        if last >= flash_end {
+            note(start.max(flash_end), last);
+        }
+    }
+    let Some((first, last)) = outside else {
+        return Ok(());
+    };
+    let text = format!(
+        "Firmware data lies outside the flash (0x{FLASH_BASE:08X}..0x{flash_end:08X}): \
+         first address outside 0x{first:08X}, last address outside 0x{last:08X}. \
+         Use --bypass-strict-flash-checks to go on anyway."
+    );
+    if bypass {
+        log::warn!("{text}");
+        Ok(())
+    } else {
+        Err(Error::Firmware(text))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -939,6 +1003,63 @@ mod tests {
         clippy::cast_possible_truncation
     )]
     use super::*;
+
+    /// A HEX file with one byte at `0x0804_0000`, the first address after the flash.
+    const HEX_ONE_PAST_FLASH: &str = ":020000040804EE\n:0100000001FE\n:00000001FF\n";
+    /// A HEX file with one byte at `0x0803_FFFF`, the last address of the flash.
+    const HEX_LAST_IN_FLASH: &str = ":020000040803EF\n:01FFFF000100\n:00000001FF\n";
+
+    #[test]
+    fn merge_hex_text_refuses_data_past_the_flash_unless_bypassed() {
+        let dir = tempfile::tempdir().unwrap();
+        let past = dir.path().join("past.hex");
+        std::fs::write(&past, HEX_ONE_PAST_FLASH).unwrap();
+        let last = dir.path().join("last.hex");
+        std::fs::write(&last, HEX_LAST_IN_FLASH).unwrap();
+
+        let err = merge_hex_text(&[&past], None, None, false).unwrap_err().to_string();
+        assert!(
+            err.contains("0x08040000") && err.contains("--bypass-strict-flash-checks"),
+            "{err}"
+        );
+        let merged = merge_hex_text(&[&past], None, None, true).unwrap();
+        assert!(merged.contains(":0100000001FE"));
+        merge_hex_text(&[&last], None, None, false).unwrap();
+    }
+
+    #[test]
+    fn check_flash_range_accepts_the_whole_flash() {
+        check_flash_range([(FLASH_BASE, 0x4_0000)], false).unwrap();
+        check_flash_range([(0x0803_FFFF, 1)], false).unwrap();
+        check_flash_range([(0x0804_0000, 0)], false).unwrap();
+        check_flash_range([], false).unwrap();
+    }
+
+    #[test]
+    fn check_flash_range_names_first_and_last_outside() {
+        let err = check_flash_range([(0x0803_FFFF, 1), (0x0804_0000, 1)], false).unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("first address outside 0x08040000"), "{text}");
+        assert!(text.contains("last address outside 0x08040000"), "{text}");
+        assert!(text.contains("--bypass-strict-flash-checks"), "{text}");
+        // Below the flash, above it, and a segment that crosses an edge.
+        let text = check_flash_range([(0x07FF_FFF0, 0x20), (0x0803_FFF0, 0x20), (0x0900_0000, 4)], false)
+            .unwrap_err()
+            .to_string();
+        assert!(text.contains("first address outside 0x07FFFFF0"), "{text}");
+        assert!(text.contains("last address outside 0x09000003"), "{text}");
+    }
+
+    #[test]
+    fn check_flash_range_bypass_is_ok() {
+        check_flash_range([(0x0804_0000, 1)], true).unwrap();
+        check_flash_range([(0x0000_0000, 1)], true).unwrap();
+    }
+
+    #[test]
+    fn check_flash_range_rejects_overflow() {
+        check_flash_range([(u32::MAX, 2)], true).unwrap_err();
+    }
 
     #[test]
     fn test_firmware_version_parse() {
@@ -1299,8 +1420,8 @@ mod tests {
         let key = dir.path().join("missing.key");
         let cert = dir.path().join("missing.der");
         for (result, path) in [
-            (merge_hex_text(&[&hex], None, None), &hex),
-            (merge_hex_text(&[], Some(&key), Some(&cert)), &key),
+            (merge_hex_text(&[&hex], None, None, false), &hex),
+            (merge_hex_text(&[], Some(&key), Some(&cert), false), &key),
         ] {
             let Err(Error::Io(e)) = result else {
                 panic!("expected Error::Io")
@@ -1309,7 +1430,7 @@ mod tests {
             assert!(e.to_string().starts_with(&format!("{}: ", path.display())), "{e}");
         }
         std::fs::write(&key, "00".repeat(32)).unwrap();
-        let Err(Error::Io(e)) = merge_hex_text(&[], Some(&key), Some(&cert)) else {
+        let Err(Error::Io(e)) = merge_hex_text(&[], Some(&key), Some(&cert), false) else {
             panic!("expected Error::Io")
         };
         assert!(e.to_string().starts_with(&format!("{}: ", cert.display())), "{e}");
@@ -1346,13 +1467,13 @@ mod tests {
         // Normal merge: bootloader + firmware at their usual places.
         let boot = write_hex("boot.hex", 0x0800_0000);
         let fw = write_hex("fw.hex", 0x0800_8000);
-        assert!(merge_hex_text(&[&boot, &fw], None, None).is_ok());
+        assert!(merge_hex_text(&[&boot, &fw], None, None, false).is_ok());
         // Too many files far apart: each one needs its own page.
         let many: Vec<_> = (0..=u32::try_from(MAX_IMAGE_PAGES).unwrap())
             .map(|i| write_hex(&format!("f{i}.hex"), i << 12))
             .collect();
         let refs: Vec<&Path> = many.iter().map(std::path::PathBuf::as_path).collect();
-        let err = merge_hex_text(&refs, None, None).unwrap_err().to_string();
+        let err = merge_hex_text(&refs, None, None, false).unwrap_err().to_string();
         assert!(err.contains("too large") && err.contains("4096"), "{err}");
     }
 

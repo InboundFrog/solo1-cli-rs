@@ -185,12 +185,12 @@ fn test_mergehex_key_cert_must_both_be_provided() {
     let key_path = tmp_hex.path(); // reuse as fake key path
 
     // key without cert -> error
-    let result = merge_hex_text(&[tmp_hex.path()], Some(key_path), None);
+    let result = merge_hex_text(&[tmp_hex.path()], Some(key_path), None, false);
     let err = result.unwrap_err().to_string();
     assert!(err.contains("Need to provide certificate"), "key without cert: {err}");
 
     // cert without key -> error
-    let result = merge_hex_text(&[tmp_hex.path()], None, Some(key_path));
+    let result = merge_hex_text(&[tmp_hex.path()], None, Some(key_path), false);
     let err = result.unwrap_err().to_string();
     assert!(err.contains("Need to provide certificate"), "cert without key: {err}");
 }
@@ -215,7 +215,7 @@ fn test_mergehex_default_attestation() {
 
     // Should succeed with no attestation args (uses defaults)
     let output =
-        merge_hex_text(&[tmp_hex.path()], None, None).expect("mergehex with default attestation should succeed");
+        merge_hex_text(&[tmp_hex.path()], None, None, false).expect("mergehex with default attestation should succeed");
 
     // Output should be a valid HEX file (non-empty, starts with ':')
     assert!(!output.is_empty(), "output HEX file should not be empty");
