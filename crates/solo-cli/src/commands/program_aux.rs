@@ -1,5 +1,5 @@
+//! `program aux` subcommands: bootloader mode switching, bootloader version, reboot, DFU mode.
 use crate::error::Result;
-/// `program aux` subcommands: bootloader mode switching, reboot, DFU mode.
 use solo_ctaphid::HidDevice;
 use solo1::bootloader::{bootloader_cmd, build_bootloader_packet};
 use solo1::dfu::DfuDevice;
