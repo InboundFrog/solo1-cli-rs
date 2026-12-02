@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use crate::error::{Result, SoloError};
 use crate::output::{ProbeOutput, SignFileOutput, write_json};
 use solo_ctaphid::HidDevice;
+use solo1::io_with_path;
 use solo1::protocol::CMD_PROBE;
 
 /// Check the input of `key probe` and read the file.
@@ -27,9 +28,9 @@ pub fn read_probe_input(hash_type: &str, filename: &Path) -> Result<(&'static st
         ))
     })?;
     let mut file_bytes = Vec::new();
-    std::fs::File::open(filename)?
-        .take(MAX.saturating_add(1))
-        .read_to_end(&mut file_bytes)?;
+    std::fs::File::open(filename)
+        .and_then(|f| f.take(MAX.saturating_add(1)).read_to_end(&mut file_bytes))
+        .map_err(io_with_path(filename))?;
     if u64::try_from(file_bytes.len()).is_ok_and(|n| n > MAX) {
         return Err(SoloError::Usage(format!(
             "File too large (max {MAX} bytes): {}",
@@ -166,7 +167,7 @@ pub fn cmd_sign_file(
     let cred_id_bytes = credential_id.to_vec();
 
     // Read the file. Use its SHA-256 hash as the clientDataHash.
-    let file_hash = sha256_file(filename)?.to_vec();
+    let file_hash = sha256_file(filename).map_err(io_with_path(filename))?.to_vec();
 
     // The hash line is data in text mode. In JSON mode the hash is in the object.
     let hash_line = format!("{}  {}", hex::encode(&file_hash), filename.display());
@@ -270,12 +271,12 @@ fn check_ga_response(
     // Save raw signature to {filename}.sig
     let sig_path = with_suffix(filename, ".sig");
     writeln!(err, "Saving signature to {}", sig_path.display())?;
-    std::fs::write(&sig_path, &signature)?;
+    std::fs::write(&sig_path, &signature).map_err(io_with_path(&sig_path))?;
 
     // Save raw authData to {filename}.authdata
     let authdata_path = with_suffix(filename, ".authdata");
     writeln!(err, "Saving authenticator data to {}", authdata_path.display())?;
-    std::fs::write(&authdata_path, auth_data)?;
+    std::fs::write(&authdata_path, auth_data).map_err(io_with_path(&authdata_path))?;
 
     // Print hex signature (or the JSON object) to stdout
     if json {
@@ -387,6 +388,52 @@ mod tests {
         let mut out = vec![0x00u8];
         ciborium::ser::into_writer(&Value::Map(pairs), &mut out).unwrap();
         out
+    }
+
+    /// Read and write errors name the file and keep the `ErrorKind`.
+    #[test]
+    fn file_errors_name_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.bin");
+        let SoloError::IoError(e) = read_probe_input("sha256", &missing).unwrap_err() else {
+            panic!("expected IoError")
+        };
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+        assert!(e.to_string().starts_with(&format!("{}: ", missing.display())), "{e}");
+
+        // The input read of `sign-file`.
+        let device = solo_ctaphid::mock::MockDevice::new(vec![]);
+        let r = cmd_sign_file(
+            &device,
+            &[1],
+            SIGN_FILE_RP_ID,
+            &missing,
+            false,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        );
+        let Err(SoloError::IoError(e)) = r else {
+            panic!("expected IoError")
+        };
+        assert!(e.to_string().starts_with(&format!("{}: ", missing.display())), "{e}");
+
+        // A directory in place of the `.sig` file makes the write fail.
+        let path = dir.path().join("file.bin");
+        std::fs::write(&path, b"x").unwrap();
+        let sig = with_suffix(&path, ".sig");
+        std::fs::create_dir(&sig).unwrap();
+        let r = check_ga_response(
+            &ga_response(Some(&[0x11; 37]), Some(&[1])),
+            &path,
+            &[0; 32],
+            false,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        );
+        let Err(SoloError::IoError(e)) = r else {
+            panic!("expected IoError")
+        };
+        assert!(e.to_string().starts_with(&format!("{}: ", sig.display())), "{e}");
     }
 
     #[test]

@@ -14,7 +14,7 @@ use x509_cert::Certificate;
 use x509_cert::der::{Decode, Encode};
 use zeroize::Zeroizing;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, io_with_path};
 
 /// Known attestation certificate fingerprints (SHA-256 of the DER cert bytes).
 /// These are the same fingerprints that the `verify` command in the Python
@@ -70,7 +70,7 @@ pub fn generate_keypair() -> Result<(Zeroizing<String>, String)> {
 /// Returns an error if the file cannot be read, or its contents are not a valid
 /// PKCS#8 PEM-encoded P-256 signing key.
 pub fn load_signing_key(path: &Path) -> Result<SigningKey> {
-    let pem = Zeroizing::new(std::fs::read_to_string(path)?);
+    let pem = Zeroizing::new(std::fs::read_to_string(path).map_err(io_with_path(path))?);
     SigningKey::from_pkcs8_pem(&pem).map_err(|e| Error::Crypto(format!("Failed to load key: {e}")))
 }
 
@@ -104,7 +104,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
 /// # Errors
 /// Returns an error if the file cannot be read.
 pub fn sha256_file(path: &Path) -> Result<Vec<u8>> {
-    let data = std::fs::read(path)?;
+    let data = std::fs::read(path).map_err(io_with_path(path))?;
     Ok(Sha256::digest(&data).to_vec())
 }
 
@@ -355,10 +355,12 @@ mod tests {
         let bad = dir.path().join("bad.pem");
         std::fs::write(&bad, "not a pem").unwrap();
         assert!(matches!(load_signing_key(&bad), Err(Error::Crypto(_))));
-        assert!(matches!(
-            load_signing_key(&dir.path().join("missing.pem")),
-            Err(Error::Io(_))
-        ));
+        let missing = dir.path().join("missing.pem");
+        let Err(Error::Io(e)) = load_signing_key(&missing) else {
+            panic!("expected Error::Io")
+        };
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+        assert!(e.to_string().starts_with(&format!("{}: ", missing.display())), "{e}");
     }
 
     #[test]

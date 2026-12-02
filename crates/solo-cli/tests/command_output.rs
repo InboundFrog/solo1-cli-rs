@@ -169,7 +169,13 @@ fn sign_with_a_missing_key_is_an_error() {
     let missing = dir.path().join("nokey.pem");
     let r = solo(&["sign", path(&missing), path(&hex)]);
     assert_eq!(r.stdout, "");
-    assert_eq!(r.stderr, "Error: I/O error: No such file or directory (os error 2)\n");
+    assert_eq!(
+        r.stderr,
+        format!(
+            "Error: I/O error: {}: No such file or directory (os error 2)\n",
+            missing.display()
+        )
+    );
     assert_eq!(r.code, Some(1));
 }
 
@@ -194,7 +200,13 @@ fn mergehex_with_a_missing_input_is_an_error() {
     let out = dir.path().join("merged.hex");
     let r = solo(&["mergehex", "-o", path(&out), path(&missing)]);
     assert_eq!(r.stdout, "");
-    assert_eq!(r.stderr, "Error: I/O error: No such file or directory (os error 2)\n");
+    assert_eq!(
+        r.stderr,
+        format!(
+            "Error: I/O error: {}: No such file or directory (os error 2)\n",
+            missing.display()
+        )
+    );
     assert_eq!(r.code, Some(1));
     assert!(!out.exists());
 }
