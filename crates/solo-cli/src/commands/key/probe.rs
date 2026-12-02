@@ -164,10 +164,6 @@ pub fn cmd_sign_file(
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Result<()> {
-    use ciborium::value::Value;
-
-    let cred_id_bytes = credential_id.to_vec();
-
     // Read the file. Use its SHA-256 hash as the clientDataHash.
     let file_hash = sha256_file(filename).map_err(io_with_path(filename))?.to_vec();
 
@@ -180,25 +176,9 @@ pub fn cmd_sign_file(
     }
     let _ = writeln!(err, "Please press the button on your Solo key");
 
-    // Build the CTAP2 getAssertion CBOR request map:
-    //   0x01: rpId  (must be the same rp that made the credential)
-    //   0x02: clientDataHash  (SHA-256 of file)
-    //   0x03: allowList  [{type: "public-key", id: cred_id_bytes}]
-    let get_assertion_cbor = Value::Map(vec![
-        (Value::Integer(0x01u64.into()), Value::Text(host.into())),
-        (Value::Integer(0x02u64.into()), Value::Bytes(file_hash.clone())),
-        (
-            Value::Integer(0x03u64.into()),
-            Value::Array(vec![Value::Map(vec![
-                (Value::Text("type".into()), Value::Text("public-key".into())),
-                (Value::Text("id".into()), Value::Bytes(cred_id_bytes)),
-            ])]),
-        ),
-    ]);
-
-    // CTAP2 getAssertion (0x02)
-    let ga_response = ctap2::ctap2_call(hid, 0x02, &get_assertion_cbor)?;
-    check_ga_response(&ga_response, host, filename, &file_hash, json, out, err).map_err(|e| with_host_hint(e, host))
+    let assertion = ctap2::get_assertion::get_assertion(hid, host, &file_hash, credential_id)
+        .map_err(|e| with_host_hint(e.into(), host))?;
+    save_assertion(&assertion, filename, &file_hash, json, out, err)
 }
 
 /// SHA-256 of a file, hashed in blocks so that the file is never held in memory.
@@ -240,56 +220,22 @@ fn sign_file_output(file_hash: &[u8], signature: &[u8], filename: &Path) -> Sign
     }
 }
 
-fn check_ga_response(
-    ga_response: &[u8],
-    host: &str,
+/// Write the `.sig` and `.authdata` files and print the result.
+fn save_assertion(
+    assertion: &ctap2::get_assertion::Assertion,
     filename: &Path,
     file_hash: &[u8],
     json: bool,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Result<()> {
-    use ciborium::value::Value;
-    use ctap2::authdata::{AuthenticatorData, FLAG_UP};
-    use ctap2::cbor::find_int_key;
-
-    let ga_pairs = ctap2::parse_cbor_map_response(ga_response, "getAssertion")?;
-
-    // 0x02: authData bytes. The signature covers them, so a verifier needs them.
-    let Some(Value::Bytes(auth_data)) = find_int_key(&ga_pairs, 0x02) else {
-        return Err(SoloError::MalformedResponse(
-            "getAssertion response missing authData (key 0x02)".into(),
-        ));
-    };
-
-    // Same checks as verify-file: authData parses, is for `host`, and has the user-present flag.
-    let parsed = AuthenticatorData::parse(auth_data)?;
-    if !parsed.is_for_rp_id(host) {
-        return Err(SoloError::MalformedResponse(format!(
-            "getAssertion authData is not for the rpId {host} (rpIdHash does not match)"
-        )));
-    }
-    if parsed.flags & FLAG_UP == 0 {
-        return Err(SoloError::MalformedResponse(
-            "getAssertion authData does not have the user-present flag set".into(),
-        ));
-    }
-
-    // 0x03: signature bytes
-    let signature = match find_int_key(&ga_pairs, 0x03) {
-        Some(Value::Bytes(b)) => b.clone(),
-        _ => {
-            return Err(SoloError::MalformedResponse(
-                "getAssertion response missing signature (key 0x03)".into(),
-            ));
-        }
-    };
+    let ctap2::get_assertion::Assertion { auth_data, signature } = assertion;
 
     // A failed stderr write must not stop the signature from being saved.
     // Save raw signature to {filename}.sig
     let sig_path = with_suffix(filename, ".sig");
     let _ = writeln!(err, "Saving signature to {}", sig_path.display());
-    std::fs::write(&sig_path, &signature).map_err(io_with_path(&sig_path))?;
+    std::fs::write(&sig_path, signature).map_err(io_with_path(&sig_path))?;
 
     // Save raw authData to {filename}.authdata
     let authdata_path = with_suffix(filename, ".authdata");
@@ -298,9 +244,9 @@ fn check_ga_response(
 
     // Print hex signature (or the JSON object) to stdout
     if json {
-        write_json(out, &sign_file_output(file_hash, &signature, filename))?;
+        write_json(out, &sign_file_output(file_hash, signature, filename))?;
     } else {
-        outln!(out, "{}", hex::encode(&signature));
+        outln!(out, "{}", hex::encode(signature));
     }
 
     Ok(())
@@ -440,9 +386,8 @@ mod tests {
         std::fs::write(&path, b"x").unwrap();
         let sig = with_suffix(&path, ".sig");
         std::fs::create_dir(&sig).unwrap();
-        let r = check_ga_response(
-            &ga_response(Some(&auth_data_for(SIGN_FILE_RP_ID)), Some(&[1])),
-            SIGN_FILE_RP_ID,
+        let r = save_assertion(
+            &assertion(auth_data_for(SIGN_FILE_RP_ID), &[1]),
             &path,
             &[0; 32],
             false,
@@ -455,6 +400,13 @@ mod tests {
         assert!(e.to_string().starts_with(&format!("{}: ", sig.display())), "{e}");
     }
 
+    fn assertion(auth_data: Vec<u8>, signature: &[u8]) -> ctap2::get_assertion::Assertion {
+        ctap2::get_assertion::Assertion {
+            auth_data,
+            signature: signature.to_vec(),
+        }
+    }
+
     /// A 37-byte authData whose rpIdHash is the SHA-256 of `host`.
     fn auth_data_for(host: &str) -> Vec<u8> {
         let mut v = Sha256::digest(host.as_bytes()).to_vec();
@@ -463,15 +415,14 @@ mod tests {
     }
 
     #[test]
-    fn test_check_ga_response_ok() {
+    fn test_save_assertion_ok() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file.bin");
         std::fs::write(&path, b"test data\n").unwrap();
 
         let auth_data = auth_data_for("example.com");
-        let result = check_ga_response(
-            &ga_response(Some(&auth_data), Some(&[0xAA, 0xBB])),
-            "example.com",
+        let result = save_assertion(
+            &assertion(auth_data.clone(), &[0xAA, 0xBB]),
             &path,
             &[0; 32],
             false,
@@ -497,15 +448,14 @@ mod tests {
 
     /// A failed stderr write does not stop the files from being written.
     #[test]
-    fn test_check_ga_response_ignores_stderr_failure() {
+    fn test_save_assertion_ignores_stderr_failure() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file.bin");
         std::fs::write(&path, b"test data\n").unwrap();
         let auth_data = auth_data_for("example.com");
         let mut out = Vec::new();
-        check_ga_response(
-            &ga_response(Some(&auth_data), Some(&[0xAA, 0xBB])),
-            "example.com",
+        save_assertion(
+            &assertion(auth_data.clone(), &[0xAA, 0xBB]),
             &path,
             &[0; 32],
             false,
@@ -518,15 +468,21 @@ mod tests {
         assert_eq!(out, b"aabb\n");
     }
 
+    /// A response that fails a check writes no file.
     #[test]
-    fn test_check_ga_response_missing_authdata_writes_nothing() {
+    fn test_sign_file_rejected_response_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file.bin");
-        let err = check_ga_response(
-            &ga_response(None, Some(&[0xAA])),
+        std::fs::write(&path, b"test data\n").unwrap();
+        let device = ctaphid::mock::MockDevice::new(vec![Ok(ga_response(
+            Some(&auth_data_for("evil.example")),
+            Some(&[0xAA]),
+        ))]);
+        let err = cmd_sign_file(
+            &device,
+            &[1],
             "example.com",
             &path,
-            &[0; 32],
             false,
             &mut Vec::new(),
             &mut Vec::new(),
@@ -538,93 +494,6 @@ mod tests {
         );
         assert!(!with_suffix(&path, ".sig").exists());
         assert!(!with_suffix(&path, ".authdata").exists());
-    }
-
-    #[test]
-    fn test_check_ga_response_missing_signature_writes_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("file.bin");
-        let err = check_ga_response(
-            &ga_response(Some(&auth_data_for("example.com")), None),
-            "example.com",
-            &path,
-            &[0; 32],
-            false,
-            &mut Vec::new(),
-            &mut Vec::new(),
-        )
-        .unwrap_err();
-        assert!(
-            matches!(err, SoloError::MalformedResponse(_)),
-            "unexpected error: {err}"
-        );
-        assert!(!with_suffix(&path, ".sig").exists());
-        assert!(!with_suffix(&path, ".authdata").exists());
-    }
-
-    /// Run `check_ga_response` on `auth_data` and check that it fails with `needle` and writes no file.
-    fn assert_rejected(auth_data: &[u8], needle: &str) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("file.bin");
-        let err = check_ga_response(
-            &ga_response(Some(auth_data), Some(&[0xAA])),
-            "example.com",
-            &path,
-            &[0; 32],
-            false,
-            &mut Vec::new(),
-            &mut Vec::new(),
-        )
-        .unwrap_err();
-        assert!(
-            matches!(&err, SoloError::MalformedResponse(m) if m.contains(needle)),
-            "unexpected error: {err}"
-        );
-        assert!(!with_suffix(&path, ".sig").exists());
-        assert!(!with_suffix(&path, ".authdata").exists());
-    }
-
-    #[test]
-    fn test_check_ga_response_wrong_rp_id_hash_writes_nothing() {
-        assert_rejected(&auth_data_for("evil.example"), "rpIdHash");
-    }
-
-    /// authData under 37 bytes is rejected, even when the first 32 bytes are the right hash.
-    #[test]
-    fn test_check_ga_response_short_auth_data_writes_nothing() {
-        let right = auth_data_for("example.com");
-        assert_rejected(right.get(..36).unwrap(), "too short");
-        assert_rejected(&[0x11; 31], "too short");
-        assert_rejected(&[], "too short");
-    }
-
-    #[test]
-    fn test_check_ga_response_missing_user_present_writes_nothing() {
-        let mut auth_data = auth_data_for("example.com");
-        auth_data[32] = 0x00;
-        assert_rejected(&auth_data, "user-present");
-    }
-
-    #[test]
-    fn test_check_ga_response_error_status() {
-        let file = NamedTempFile::new().unwrap();
-        let path = file.path();
-        let ga_response = vec![0x01u8]; // error status
-        let result = check_ga_response(
-            &ga_response,
-            "example.com",
-            path,
-            &[0; 32],
-            false,
-            &mut Vec::new(),
-            &mut Vec::new(),
-        );
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(
-            matches!(err, SoloError::AuthenticatorError { code: 0x01, .. }),
-            "unexpected error: {err}"
-        );
     }
 
     #[test]

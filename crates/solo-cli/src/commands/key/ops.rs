@@ -3,7 +3,7 @@ use std::time::Instant;
 use crate::commands::key::common;
 use crate::error::{Result, SoloError};
 use crate::output::{PingOutput, Solo1VersionOutput, write_json};
-use ctaphid::{CTAPHID_CBOR, CTAPHID_PING, CTAPHID_WINK, HidDevice};
+use ctaphid::{CTAPHID_PING, CTAPHID_WINK, HidDevice};
 use solo1::firmware::FirmwareVersion;
 use solo1::protocol::{CMD_GET_VERSION, CMD_KEYBOARD};
 use std::io::Write;
@@ -197,20 +197,8 @@ pub fn cmd_reset(hid: &impl HidDevice) -> Result<()> {
         return Ok(());
     }
     crate::errln!("Press the button to confirm -- again, your credentials will be lost!!!");
-    send_reset(hid)?;
+    ctap2::reset::reset(hid)?;
     outln!("....aaaand they're gone");
-    Ok(())
-}
-
-/// Send CTAP2 authenticatorReset (0x07) and check the status byte.
-///
-/// Some keys refuse with 0x30 (not allowed) when the reset comes too late
-/// after power-up; a Solo 1 (firmware 4.1.5) has no such limit. When nobody
-/// touched the key, a Solo 1 answers 0x3A (action timeout); other keys may
-/// answer 0x2F.
-fn send_reset(hid: &impl HidDevice) -> Result<()> {
-    let response = hid.send_recv(CTAPHID_CBOR, &[0x07u8])?;
-    ctap2::check_ctap_status(&response, "reset")?;
     Ok(())
 }
 
@@ -324,24 +312,6 @@ mod tests {
         let device = MockDevice::new(vec![]);
         let result = cmd_wink(&device);
         assert!(matches!(result.unwrap_err(), SoloError::Timeout));
-    }
-
-    // ── send_reset ──────────────────────────────────────────────────────────
-
-    /// A refused reset (status 0x30, not allowed) must be an error.
-    #[test]
-    fn test_send_reset_refused() {
-        let device = MockDevice::new(vec![Ok(vec![0x30])]);
-        let err = send_reset(&device).unwrap_err();
-        assert!(matches!(err, SoloError::AuthenticatorError { code: 0x30, .. }), "{err}");
-        assert!(err.to_string().contains("in reset"), "{err}");
-    }
-
-    /// Status 0x00 means the key accepted the reset.
-    #[test]
-    fn test_send_reset_ok() {
-        let device = MockDevice::new(vec![Ok(vec![0x00])]);
-        assert!(send_reset(&device).is_ok());
     }
 
     // ── cmd_key_version ────────────────────────────────────────────────────
