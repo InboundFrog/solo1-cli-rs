@@ -1,4 +1,4 @@
-/// Minimal GitHub releases client used to download firmware.
+//! Minimal GitHub releases client used to download firmware.
 use std::io::Read;
 use std::time::Duration;
 
@@ -53,6 +53,24 @@ impl GithubRelease {
     }
 }
 
+/// Wrap `e` as a [`SoloError::NetworkError`] whose text holds the whole
+/// `source()` chain, e.g. "error sending request for url (...): client error (Connect): ...".
+/// `reqwest` leaves the cause out of its own `Display`.
+fn network_error(e: &dyn std::error::Error) -> SoloError {
+    let mut text = e.to_string();
+    let mut source = e.source();
+    while let Some(s) = source {
+        let part = s.to_string();
+        // Some errors already repeat their cause in their own text.
+        if !text.contains(&part) {
+            text.push_str(": ");
+            text.push_str(&part);
+        }
+        source = s.source();
+    }
+    SoloError::NetworkError(text)
+}
+
 /// Build the blocking HTTP client used for GitHub requests.
 /// `request_timeout` is the time allowed for a whole request.
 fn http_client(request_timeout: Duration) -> Result<reqwest::blocking::Client> {
@@ -61,7 +79,7 @@ fn http_client(request_timeout: Duration) -> Result<reqwest::blocking::Client> {
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(request_timeout)
         .build()
-        .map_err(|e| SoloError::NetworkError(e.to_string()))
+        .map_err(|e| network_error(&e))
 }
 
 /// Read all of `reader`, failing if it holds more than `max` bytes.
@@ -74,7 +92,7 @@ fn read_limited(reader: impl Read, max: u64) -> Result<Vec<u8>> {
     reader
         .take(max.saturating_add(1))
         .read_to_end(&mut buf)
-        .map_err(|e| SoloError::NetworkError(e.to_string()))?;
+        .map_err(|e| network_error(&e))?;
     if u64::try_from(buf.len()).map_or(true, |n| n > max) {
         return Err(SoloError::NetworkError(format!(
             "Download is larger than the {max} byte limit"
@@ -94,7 +112,7 @@ fn get_limited_with(url: &str, request_timeout: Duration) -> Result<Vec<u8>> {
         .get(url)
         .send()
         .and_then(reqwest::blocking::Response::error_for_status)
-        .map_err(|e| SoloError::NetworkError(e.to_string()))?;
+        .map_err(|e| network_error(&e))?;
     if resp.content_length().is_some_and(|n| n > MAX_DOWNLOAD_BYTES) {
         return Err(SoloError::NetworkError(format!(
             "Download is larger than the {MAX_DOWNLOAD_BYTES} byte limit"
@@ -131,6 +149,34 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpListener;
+
+    #[derive(Debug)]
+    struct Chain(&'static str, Option<Box<dyn std::error::Error>>);
+    impl std::fmt::Display for Chain {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+    impl std::error::Error for Chain {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.1.as_deref()
+        }
+    }
+
+    #[test]
+    fn test_network_error_joins_source_chain() {
+        let e = Chain(
+            "outer",
+            Some(Box::new(Chain("middle", Some(Box::new(Chain("root", None)))))),
+        );
+        assert_eq!(network_error(&e).to_string(), "Network error: outer: middle: root");
+    }
+
+    #[test]
+    fn test_network_error_skips_repeated_source() {
+        let e = Chain("failed: root", Some(Box::new(Chain("root", None))));
+        assert_eq!(network_error(&e).to_string(), "Network error: failed: root");
+    }
 
     fn asset(name: &str) -> GithubAsset {
         GithubAsset {
@@ -214,6 +260,13 @@ mod tests {
     }
 
     #[test]
+    fn test_download_short_body_names_the_cause() {
+        let url = serve(reply("200 OK", "Content-Length: 100\r\n", b"hello".to_vec()));
+        let text = download_url(&url).unwrap_err().to_string();
+        assert!(text.contains("end of file before message length reached"), "{text}");
+    }
+
+    #[test]
     fn test_download_403_names_the_status() {
         let url = serve(reply("403 Forbidden", "Content-Length: 0\r\n", vec![]));
         let text = download_url(&url).unwrap_err().to_string();
@@ -240,6 +293,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, SoloError::NetworkError(_)), "{err}");
         assert!(start.elapsed() >= Duration::from_millis(300), "failed early: {err}");
+        assert!(err.to_string().contains("timed out"), "{err}");
     }
 
     #[test]

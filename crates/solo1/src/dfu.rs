@@ -129,9 +129,9 @@ fn poll_sleep(poll_timeout_ms: u32) -> Duration {
 /// messages, for example a missing permission.
 ///
 /// # Errors
-/// Returns an error if the list is empty, if no device has the requested
-/// serial number, if several devices have it, or if there are several devices
-/// and no `serial`.
+/// Returns `DeviceNotFound` if the list is empty or no device has the
+/// requested serial number. Returns `Device` if several devices have it, or
+/// if there are several devices and no `serial`.
 fn select_device<T, E: std::fmt::Display>(
     candidates: Vec<(T, std::result::Result<String, E>)>,
     serial: Option<&str>,
@@ -149,7 +149,7 @@ fn select_device<T, E: std::fmt::Display>(
     let Some(wanted) = serial else {
         let mut it = candidates.into_iter();
         return match (it.next(), it.next()) {
-            (None, _) => Err(Error::Device(NONE.into())),
+            (None, _) => Err(Error::DeviceNotFound(NONE.into())),
             (Some((device, _)), None) => Ok(device),
             (Some(_), Some(_)) => Err(Error::Device(format!(
                 "{count} ST DFU devices found ({listed}). Use --serial <serial> to choose one."
@@ -164,16 +164,42 @@ fn select_device<T, E: std::fmt::Display>(
         (Some(_), Some(_)) => Err(Error::Device(format!(
             "More than one ST DFU device has the serial {wanted}"
         ))),
-        (None, _) if count == 0 => Err(Error::Device(NONE.into())),
-        (None, _) => Err(Error::Device(format!(
+        (None, _) if count == 0 => Err(Error::DeviceNotFound(NONE.into())),
+        (None, _) => Err(Error::DeviceNotFound(format!(
             "No ST DFU device with serial {wanted} (found: {listed})"
         ))),
     }
 }
 
+/// How many times to look for the ST DFU device, and how long to wait between
+/// two looks. Same as the Python tool: 8 looks, 0.25 s apart.
+const FIND_TRIES: u8 = 8;
+const FIND_PAUSE: Duration = Duration::from_millis(250);
+
+/// Call `scan` up to `tries` times, calling `sleep(pause)` between tries.
+/// Only `DeviceNotFound` is tried again. Any other result is returned at once.
+fn retry_not_found<T>(
+    tries: u8,
+    pause: Duration,
+    mut sleep: impl FnMut(Duration),
+    mut scan: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    for _ in 1..tries {
+        match scan() {
+            Err(Error::DeviceNotFound(_)) => sleep(pause),
+            other => return other,
+        }
+    }
+    scan()
+}
+
 /// Open the ST DFU device via libusb. Every USB device with the ids of the ST
 /// ROM bootloader (0483:df11) is a candidate, not only a Solo key. See
 /// `select_device` for how one is chosen.
+///
+/// If no device (or none with `serial`) is found, it looks again for about 2
+/// seconds, because the key needs a moment to show up after it enters DFU
+/// mode. Other errors are returned at once.
 ///
 /// The serial number of each candidate is read by opening it. If that fails
 /// (for example no permission), the error is kept and shown in the messages.
@@ -185,6 +211,15 @@ fn select_device<T, E: std::fmt::Display>(
 /// whose descriptor cannot be read are skipped.
 pub fn open_dfu_device(serial: Option<&str>) -> Result<DeviceHandle<Context>> {
     let context = Context::new()?;
+    retry_not_found(FIND_TRIES, FIND_PAUSE, std::thread::sleep, || {
+        find_dfu_device(&context, serial)
+    })?
+    .open()
+    .map_err(Into::into)
+}
+
+/// One scan of the USB bus for `select_device`.
+fn find_dfu_device(context: &Context, serial: Option<&str>) -> Result<rusb::Device<Context>> {
     let mut candidates = Vec::new();
     for device in context.devices()?.iter() {
         // A device we cannot read is not ours. Skip it and keep scanning.
@@ -196,7 +231,7 @@ pub fn open_dfu_device(serial: Option<&str>) -> Result<DeviceHandle<Context>> {
             candidates.push((device, usb_serial));
         }
     }
-    Ok(select_device(candidates, serial)?.open()?)
+    select_device(candidates, serial)
 }
 
 /// The USB control transfers the DFU logic needs. The real implementation
@@ -789,14 +824,15 @@ mod tests {
     #[test]
     fn test_select_device_by_count_without_serial() {
         let none: Vec<Cand> = vec![];
-        let msg = select_device(none, None).unwrap_err().to_string();
-        assert!(msg.contains("No ST DFU device found"), "{msg}");
+        let err = select_device(none, None).unwrap_err();
+        assert!(matches!(err, Error::DeviceNotFound(_)), "{err:?}");
+        assert!(err.to_string().contains("No ST DFU device found"), "{err}");
         assert_eq!(select_device(vec![named(7, "A")], None).unwrap(), 7);
         // One device whose serial cannot be read is still the only one.
         assert_eq!(select_device(vec![unreadable(7)], None).unwrap(), 7);
-        let msg = select_device(vec![named(1, "A"), unreadable(2)], None)
-            .unwrap_err()
-            .to_string();
+        let err = select_device(vec![named(1, "A"), unreadable(2)], None).unwrap_err();
+        assert!(matches!(err, Error::Device(_)), "{err:?}");
+        let msg = err.to_string();
         assert!(msg.contains("2 ST DFU devices") && msg.contains("--serial"), "{msg}");
         assert!(msg.contains('A') && msg.contains("unknown serial (no access)"), "{msg}");
     }
@@ -806,19 +842,54 @@ mod tests {
         assert_eq!(select_device(vec![named(1, "A"), named(2, "B")], Some("B")).unwrap(), 2);
         assert_eq!(select_device(vec![named(1, "A")], Some("A")).unwrap(), 1);
         // No match: an error, also when there is only one device.
-        let msg = select_device(vec![named(1, "A")], Some("B")).unwrap_err().to_string();
+        let err = select_device(vec![named(1, "A")], Some("B")).unwrap_err();
+        assert!(matches!(err, Error::DeviceNotFound(_)), "{err:?}");
+        let msg = err.to_string();
         assert!(msg.contains("serial B") && msg.contains('A'), "{msg}");
         // A device whose serial cannot be read never matches, and its error is shown.
         let msg = select_device(vec![unreadable(1)], Some("A")).unwrap_err().to_string();
         assert!(msg.contains("unknown serial (no access)"), "{msg}");
         let none: Vec<Cand> = vec![];
-        let msg = select_device(none, Some("A")).unwrap_err().to_string();
-        assert!(msg.contains("No ST DFU device found"), "{msg}");
+        let err = select_device(none, Some("A")).unwrap_err();
+        assert!(matches!(err, Error::DeviceNotFound(_)), "{err:?}");
+        assert!(err.to_string().contains("No ST DFU device found"), "{err}");
         // The same serial twice is not unique.
-        let msg = select_device(vec![named(1, "A"), named(2, "A")], Some("A"))
-            .unwrap_err()
-            .to_string();
-        assert!(msg.contains("More than one"), "{msg}");
+        let err = select_device(vec![named(1, "A"), named(2, "A")], Some("A")).unwrap_err();
+        assert!(matches!(err, Error::Device(_)), "{err:?}");
+        assert!(err.to_string().contains("More than one"), "{err}");
+    }
+
+    #[test]
+    fn test_retry_not_found() {
+        let run = |results: Vec<Result<u8>>| {
+            let mut it = results.into_iter();
+            let (mut calls, mut sleeps) = (0, 0);
+            let r = retry_not_found(
+                4,
+                Duration::from_millis(1),
+                |_| sleeps += 1,
+                || {
+                    calls += 1;
+                    it.next().unwrap()
+                },
+            );
+            (r, calls, sleeps)
+        };
+        let missing = || Err(Error::DeviceNotFound("none".into()));
+        // Found on the third look: two sleeps.
+        let (r, calls, sleeps) = run(vec![missing(), missing(), Ok(7)]);
+        assert_eq!((r.unwrap(), calls, sleeps), (7, 3, 2));
+        // Never found: exactly `tries` looks, one fewer sleep, last error returned.
+        let (r, calls, sleeps) = run(vec![missing(), missing(), missing(), missing()]);
+        assert!(matches!(r, Err(Error::DeviceNotFound(_))));
+        assert_eq!((calls, sleeps), (4, 3));
+        // Other errors are not retried.
+        let (r, calls, sleeps) = run(vec![Err(Error::Device("two".into())), Ok(1)]);
+        assert!(matches!(r, Err(Error::Device(_))));
+        assert_eq!((calls, sleeps), (1, 0));
+        let (r, calls, _) = run(vec![Err(Error::Usb(rusb::Error::Access)), Ok(1)]);
+        assert!(matches!(r, Err(Error::Usb(_))));
+        assert_eq!(calls, 1);
     }
 
     #[test]
