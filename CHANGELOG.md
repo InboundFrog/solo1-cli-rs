@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The platform key agreement key in `solo key set-pin`, `change-pin`, the commands that ask for the PIN and
+  `challenge-response` now has `alg` -25, the value CTAP 2.1 gives for it (6.5.6 getPublicKey), instead of -7. Solo 1
+  firmware 4.1.5 ignores this field. (#214)
 - `solo key set-pin`, `change-pin`, the commands that ask for the PIN (`credential create`, `credential ls`,
   `credential rm`, `verify`) and `challenge-response` now refuse a device key agreement key that is not EC2 (kty 2) on
   P-256 (crv 1). Its `alg` is not checked. (#214)
