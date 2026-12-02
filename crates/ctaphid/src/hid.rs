@@ -423,11 +423,11 @@ mod tests {
             .collect()
     }
 
-    const SOLO_LIKE: DeviceFilter = DeviceFilter::UsbId {
+    const KEY_A: DeviceFilter = DeviceFilter::UsbId {
         vendor_id: 0x1234,
         product_id: 0x5678,
     };
-    const SOLO_LIKE_FIDO: DeviceFilter = DeviceFilter::AllOf(&[SOLO_LIKE, DeviceFilter::Fido]);
+    const KEY_A_FIDO: DeviceFilter = DeviceFilter::AllOf(&[KEY_A, DeviceFilter::Fido]);
     const OTHER: DeviceFilter = DeviceFilter::UsbId {
         vendor_id: 0xAAAA,
         product_id: 0xBBBB,
@@ -444,8 +444,8 @@ mod tests {
 
     #[test]
     fn test_usb_id_filter() {
-        assert!(SOLO_LIKE.matches_ids(&ids(0x1234, 0x5678, 0, 0)));
-        assert!(!SOLO_LIKE.matches_ids(&ids(0x1234, 0x0000, 0, 0)));
+        assert!(KEY_A.matches_ids(&ids(0x1234, 0x5678, 0, 0)));
+        assert!(!KEY_A.matches_ids(&ids(0x1234, 0x0000, 0, 0)));
     }
 
     #[test]
@@ -458,9 +458,9 @@ mod tests {
 
     #[test]
     fn test_all_of_requires_every_filter() {
-        assert!(SOLO_LIKE_FIDO.matches_ids(&ids(0x1234, 0x5678, FIDO_USAGE_PAGE, FIDO_USAGE)));
-        assert!(!SOLO_LIKE_FIDO.matches_ids(&ids(0x1234, 0x5678, 0x0001, 0x06)));
-        assert!(!SOLO_LIKE_FIDO.matches_ids(&ids(0xAAAA, 0xBBBB, FIDO_USAGE_PAGE, FIDO_USAGE)));
+        assert!(KEY_A_FIDO.matches_ids(&ids(0x1234, 0x5678, FIDO_USAGE_PAGE, FIDO_USAGE)));
+        assert!(!KEY_A_FIDO.matches_ids(&ids(0x1234, 0x5678, 0x0001, 0x06)));
+        assert!(!KEY_A_FIDO.matches_ids(&ids(0xAAAA, 0xBBBB, FIDO_USAGE_PAGE, FIDO_USAGE)));
     }
 
     /// A nonce that differs from `nonce` in the first byte.
@@ -559,7 +559,7 @@ mod tests {
 
     #[test]
     fn test_any_of_accepts_either_filter() {
-        const EITHER: DeviceFilter = DeviceFilter::AnyOf(&[SOLO_LIKE, OTHER]);
+        const EITHER: DeviceFilter = DeviceFilter::AnyOf(&[KEY_A, OTHER]);
         assert!(EITHER.matches_ids(&ids(0x1234, 0x5678, 0, 0)));
         assert!(EITHER.matches_ids(&ids(0xAAAA, 0xBBBB, 0, 0)));
         assert!(!EITHER.matches_ids(&ids(0x1111, 0x2222, 0, 0)));

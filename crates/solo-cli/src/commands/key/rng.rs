@@ -1,7 +1,7 @@
 use std::io::Write;
 
 use crate::error::{Result, SoloError};
-use solo_ctaphid::HidDevice;
+use ctaphid::HidDevice;
 use solo1::protocol::CMD_RNG;
 
 /// Write the hex string from [`cmd_rng_hexbytes`] to `out`, as text or as JSON.
@@ -161,7 +161,7 @@ mod tests {
     )]
     use super::*;
     use crate::error::SoloError;
-    use solo_ctaphid::mock::MockDevice;
+    use ctaphid::mock::MockDevice;
 
     struct FailWriter(std::io::ErrorKind);
     impl Write for FailWriter {

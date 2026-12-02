@@ -445,7 +445,7 @@ pub fn cmd_ls(json: bool, out: impl Write) -> Result<()> {
 
 /// Write the list of devices to `out`, as text or as JSON.
 fn write_device_list(
-    devices: &[(crate::device::Model, solo_ctaphid::HidDeviceInfo)],
+    devices: &[(crate::device::Model, ctaphid::HidDeviceInfo)],
     json: bool,
     mut out: impl Write,
 ) -> Result<()> {
@@ -1630,10 +1630,10 @@ mod tests {
         );
     }
 
-    fn device(path: &str, serial: Option<&str>) -> (crate::device::Model, solo_ctaphid::HidDeviceInfo) {
+    fn device(path: &str, serial: Option<&str>) -> (crate::device::Model, ctaphid::HidDeviceInfo) {
         (
             crate::device::Model::Solo1,
-            solo_ctaphid::HidDeviceInfo {
+            ctaphid::HidDeviceInfo {
                 path: path.into(),
                 vendor_id: 0x0483,
                 product_id: 0xa2ca,
@@ -1644,7 +1644,7 @@ mod tests {
         )
     }
 
-    fn device_list(devices: &[(crate::device::Model, solo_ctaphid::HidDeviceInfo)], json: bool) -> String {
+    fn device_list(devices: &[(crate::device::Model, ctaphid::HidDeviceInfo)], json: bool) -> String {
         let mut out = Vec::new();
         write_device_list(devices, json, &mut out).unwrap();
         String::from_utf8(out).unwrap()

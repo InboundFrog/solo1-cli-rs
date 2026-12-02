@@ -1,7 +1,7 @@
 //! authenticatorClientPIN (0x06) setPin and changePin (PIN/UV Auth Protocol One).
 use crate::cbor::{cbor_bytes, cbor_int, int_map};
 use crate::{ClientPinSession, Result, check_ctap_status, ctap2_call, get_key_agreement, validate_new_pin};
-use solo_ctaphid::HidDevice;
+use ctaphid::HidDevice;
 
 /// Set the PIN on a key that has none (CTAP 2.1 section 6.5.5.5).
 ///
@@ -91,8 +91,8 @@ mod tests {
     use super::*;
     use crate::{Error, aes256_cbc_decrypt, cose_to_public_key, pin_uv_auth};
     use ciborium::value::Value;
+    use ctaphid::mock::MockDevice;
     use sha2::{Digest as _, Sha256};
-    use solo_ctaphid::mock::MockDevice;
 
     const DEV_SCALAR: [u8; 32] = [0x42; 32];
 
@@ -117,7 +117,7 @@ mod tests {
     /// device derives from its keyAgreement field.
     fn parse(dev: &MockDevice, n: usize) -> (Vec<(i64, Value)>, [u8; 32]) {
         let (cmd, req) = dev.requests.borrow()[n].clone();
-        assert_eq!(cmd, solo_ctaphid::CTAPHID_CBOR);
+        assert_eq!(cmd, ctaphid::CTAPHID_CBOR);
         assert_eq!(req[0], 0x06, "authenticatorClientPIN");
         let Value::Map(pairs) = ciborium::de::from_reader::<Value, _>(&req[1..]).unwrap() else {
             panic!("request is not a map");

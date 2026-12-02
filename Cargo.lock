@@ -474,6 +474,7 @@ dependencies = [
  "aes",
  "cbc",
  "ciborium",
+ "ctaphid",
  "hex",
  "hmac",
  "icu_normalizer",
@@ -481,9 +482,19 @@ dependencies = [
  "p256",
  "rand",
  "sha2",
- "solo-ctaphid",
  "thiserror",
  "zeroize",
+]
+
+[[package]]
+name = "ctaphid"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "hidapi",
+ "log",
+ "rand",
+ "thiserror",
 ]
 
 [[package]]
@@ -2117,6 +2128,7 @@ dependencies = [
  "ciborium",
  "clap",
  "ctap2",
+ "ctaphid",
  "ctrlc",
  "hex",
  "indicatif",
@@ -2132,7 +2144,6 @@ dependencies = [
  "serde_json",
  "serialport",
  "sha2",
- "solo-ctaphid",
  "solo1",
  "solo2",
  "tempfile",
@@ -2142,21 +2153,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "solo-ctaphid"
-version = "0.1.0"
-dependencies = [
- "hex",
- "hidapi",
- "log",
- "rand",
- "thiserror",
-]
-
-[[package]]
 name = "solo1"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "ctaphid",
  "hex",
  "ihex",
  "log",
@@ -2167,7 +2168,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "solo-ctaphid",
  "tempfile",
  "thiserror",
  "time",
@@ -2179,8 +2179,8 @@ dependencies = [
 name = "solo2"
 version = "0.1.0"
 dependencies = [
+ "ctaphid",
  "hex",
- "solo-ctaphid",
  "thiserror",
 ]
 

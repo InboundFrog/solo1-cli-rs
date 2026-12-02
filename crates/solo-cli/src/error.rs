@@ -40,7 +40,7 @@ pub enum SoloError {
 
     /// Any other CTAPHID transport error.
     #[error(transparent)]
-    Transport(solo_ctaphid::Error),
+    Transport(ctaphid::Error),
 
     #[error("USB error: {0}")]
     UsbError(#[from] rusb::Error),
@@ -125,15 +125,15 @@ impl From<ctap2::Error> for SoloError {
     }
 }
 
-impl From<solo_ctaphid::Error> for SoloError {
+impl From<ctaphid::Error> for SoloError {
     /// Device-selection errors map to variants whose messages carry CLI
     /// guidance (udev rules, `--serial`); timeouts stay matchable as
     /// [`SoloError::Timeout`]. Everything else is passed through unchanged.
-    fn from(e: solo_ctaphid::Error) -> Self {
+    fn from(e: ctaphid::Error) -> Self {
         match e {
-            solo_ctaphid::Error::NoDeviceFound => Self::NoSoloFound,
-            solo_ctaphid::Error::NonUniqueDevice => Self::NonUniqueDevice,
-            solo_ctaphid::Error::Timeout => Self::Timeout,
+            ctaphid::Error::NoDeviceFound => Self::NoSoloFound,
+            ctaphid::Error::NonUniqueDevice => Self::NonUniqueDevice,
+            ctaphid::Error::Timeout => Self::Timeout,
             other => Self::Transport(other),
         }
     }
@@ -145,18 +145,18 @@ mod tests {
 
     #[test]
     fn test_transport_device_selection_errors_keep_cli_guidance() {
-        let e = SoloError::from(solo_ctaphid::Error::NoDeviceFound);
+        let e = SoloError::from(ctaphid::Error::NoDeviceFound);
         assert!(matches!(e, SoloError::NoSoloFound));
         assert!(e.to_string().contains("udev"));
 
-        let e = SoloError::from(solo_ctaphid::Error::NonUniqueDevice);
+        let e = SoloError::from(ctaphid::Error::NonUniqueDevice);
         assert!(matches!(e, SoloError::NonUniqueDevice));
         assert!(e.to_string().contains("--serial"));
     }
 
     #[test]
     fn test_transport_timeout_stays_matchable() {
-        let e = SoloError::from(solo_ctaphid::Error::Timeout);
+        let e = SoloError::from(ctaphid::Error::Timeout);
         assert!(matches!(e, SoloError::Timeout));
     }
 
@@ -170,7 +170,7 @@ mod tests {
         assert!(matches!(e, SoloError::AuthenticatorError { code: 0x31, .. }));
         assert!(e.to_string().contains("in setPIN"), "{e}");
 
-        let e = SoloError::from(ctap2::Error::Transport(solo_ctaphid::Error::Timeout));
+        let e = SoloError::from(ctap2::Error::Transport(ctaphid::Error::Timeout));
         assert!(matches!(e, SoloError::Timeout));
     }
 
@@ -180,21 +180,21 @@ mod tests {
         assert!(matches!(e, SoloError::FirmwareError(_)));
         assert_eq!(e.to_string(), "Firmware error: bad image");
 
-        let e = SoloError::from(solo1::Error::Transport(solo_ctaphid::Error::NoDeviceFound));
+        let e = SoloError::from(solo1::Error::Transport(ctaphid::Error::NoDeviceFound));
         assert!(matches!(e, SoloError::NoSoloFound));
     }
 
     #[test]
     fn test_other_transport_errors_pass_through() {
-        let e = SoloError::from(solo_ctaphid::Error::Protocol("bad frame".into()));
+        let e = SoloError::from(ctaphid::Error::Protocol("bad frame".into()));
         assert!(matches!(e, SoloError::Transport(_)));
         assert_eq!(e.to_string(), "Protocol error: bad frame");
     }
 
     #[test]
     fn test_ctaphid_error_keeps_code_and_text() {
-        let e = SoloError::from(solo1::Error::Transport(solo_ctaphid::Error::Ctaphid(0x01)));
-        assert!(matches!(e, SoloError::Transport(solo_ctaphid::Error::Ctaphid(0x01))));
+        let e = SoloError::from(solo1::Error::Transport(ctaphid::Error::Ctaphid(0x01)));
+        assert!(matches!(e, SoloError::Transport(ctaphid::Error::Ctaphid(0x01))));
         assert_eq!(e.to_string(), "Protocol error: CTAPHID error: 01");
     }
 }

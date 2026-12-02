@@ -1,7 +1,7 @@
 use super::common::with_host_hint;
 use crate::error::{Result, SoloError};
 use crate::output::{MakeCredentialOutput, write_json};
-use solo_ctaphid::HidDevice;
+use ctaphid::HidDevice;
 use std::io::Write;
 use std::path::Path;
 
@@ -417,7 +417,7 @@ mod tests {
     }
 
     /// getInfo answer without a PIN, then a makeCredential answer with the given COSE key bytes.
-    fn make_credential_device(cose_bytes: &[u8]) -> solo_ctaphid::mock::MockDevice {
+    fn make_credential_device(cose_bytes: &[u8]) -> ctaphid::mock::MockDevice {
         let mut info = vec![0x00];
         let map = int_map([(0x04, Value::Map(vec![(cbor_text("clientPin"), Value::Bool(false))]))]);
         ciborium::ser::into_writer(&map, &mut info).unwrap();
@@ -434,7 +434,7 @@ mod tests {
         let map = Value::Map(vec![(Value::Integer(2u64.into()), Value::Bytes(auth_data))]);
         ciborium::ser::into_writer(&map, &mut response).unwrap();
 
-        solo_ctaphid::mock::MockDevice::new(vec![Ok(info), Ok(response)])
+        ctaphid::mock::MockDevice::new(vec![Ok(info), Ok(response)])
     }
 
     /// `--public-key-out` alone (no `--json`) must still read the key and write the file.
@@ -510,8 +510,8 @@ mod tests {
 
     #[test]
     fn test_challenge_response_no_credentials_hints_at_host() {
+        use ctaphid::mock::MockDevice;
         use p256::elliptic_curve::Generate;
-        use solo_ctaphid::mock::MockDevice;
         let dev_key = p256::SecretKey::generate().public_key();
         let mut ka = vec![0x00];
         ciborium::ser::into_writer(

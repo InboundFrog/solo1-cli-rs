@@ -4,7 +4,7 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum Error {
     #[error(transparent)]
-    Transport(#[from] solo_ctaphid::Error),
+    Transport(#[from] ctaphid::Error),
 
     #[error("Malformed response from device: {0}")]
     MalformedResponse(String),

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use super::key::common::is_bootloader;
 use super::key::get_device_version;
 use crate::error::{Result, SoloError};
-use solo_ctaphid::HidDeviceInfo;
+use ctaphid::HidDeviceInfo;
 use solo1::firmware::FirmwareVersion;
 
 /// Pause between attempts to reconnect to the key.

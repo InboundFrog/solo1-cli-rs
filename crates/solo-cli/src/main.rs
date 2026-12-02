@@ -182,7 +182,7 @@ fn run_probe(
 /// Stderr is not locked here: the lock would be held for the whole touch wait, and the
 /// Ctrl-C handler writes to stderr before it exits, so it would block until the touch.
 fn sign_file_to_stdio(
-    hid: &impl solo_ctaphid::HidDevice,
+    hid: &impl ctaphid::HidDevice,
     credential_id: &[u8],
     host: &str,
     filename: &std::path::Path,
@@ -438,17 +438,17 @@ mod tests {
             waiting: Sender<()>,
             release: Mutex<Receiver<()>>,
         }
-        impl solo_ctaphid::HidDevice for WaitingDevice {
-            fn recv_timeout(&self, _cmd: u8, _timeout: std::time::Duration) -> solo_ctaphid::Result<Vec<u8>> {
-                Err(solo_ctaphid::Error::Timeout)
+        impl ctaphid::HidDevice for WaitingDevice {
+            fn recv_timeout(&self, _cmd: u8, _timeout: std::time::Duration) -> ctaphid::Result<Vec<u8>> {
+                Err(ctaphid::Error::Timeout)
             }
 
-            fn send_recv(&self, _cmd: u8, _data: &[u8]) -> solo_ctaphid::Result<Vec<u8>> {
+            fn send_recv(&self, _cmd: u8, _data: &[u8]) -> ctaphid::Result<Vec<u8>> {
                 self.waiting.send(()).unwrap();
                 self.release.lock().unwrap().recv().unwrap();
-                Err(solo_ctaphid::Error::Timeout)
+                Err(ctaphid::Error::Timeout)
             }
-            fn send(&self, _cmd: u8, _data: &[u8]) -> solo_ctaphid::Result<()> {
+            fn send(&self, _cmd: u8, _data: &[u8]) -> ctaphid::Result<()> {
                 Ok(())
             }
         }
