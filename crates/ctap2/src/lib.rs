@@ -5,6 +5,7 @@
 pub mod authdata;
 pub mod cbor;
 pub mod error;
+pub mod hmac_secret;
 
 pub use error::{Error, Result};
 
