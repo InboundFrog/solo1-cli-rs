@@ -80,7 +80,9 @@ pub fn cmd_enter_dfu(hid: &impl HidDevice) -> Result<()> {
 /// or the DFU transfers fail.
 pub fn cmd_leave_dfu(serial: Option<&str>) -> Result<()> {
     crate::errln!("Leaving ST DFU mode...");
-    DfuDevice::open(serial)?.leave_dfu()?;
+    let dfu = DfuDevice::open(serial)?;
+    crate::errln!("Opened ST DFU device, serial: {}", dfu.serial_label());
+    dfu.leave_dfu()?;
     crate::errln!("Please powercycle the device (pull out, plug in again)");
     Ok(())
 }
