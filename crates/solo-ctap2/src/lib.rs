@@ -302,13 +302,11 @@ pub fn cose_to_public_key(cose_pairs: &[(Value, Value)]) -> Result<p256::PublicK
 
 /// Check that the integer field `key` of a COSE key map equals `expected`.
 ///
-/// The error names the field and the value that was found, or says it is missing.
-fn require_cose_int(pairs: &[(Value, Value)], key: i64, name: &str, expected: i64) -> Result<()> {
-    let found = find_int_key(pairs, key).ok_or_else(|| {
-        Error::MalformedResponse(format!(
-            "Credential public key has no {name} ({key}), expected {expected}"
-        ))
-    })?;
+/// `what` names the key in the error (e.g. "Credential public key"). The error also names
+/// the field and the value that was found, or says it is missing.
+fn require_cose_int(what: &str, pairs: &[(Value, Value)], key: i64, name: &str, expected: i64) -> Result<()> {
+    let found = find_int_key(pairs, key)
+        .ok_or_else(|| Error::MalformedResponse(format!("{what} has no {name} ({key}), expected {expected}")))?;
     if matches!(found, Value::Integer(i) if i64::try_from(*i) == Ok(expected)) {
         return Ok(());
     }
@@ -317,7 +315,7 @@ fn require_cose_int(pairs: &[(Value, Value)], key: i64, name: &str, expected: i6
         other => format!("{other:?}"),
     };
     Err(Error::MalformedResponse(format!(
-        "Credential public key has {name} ({key}) = {shown}, expected {expected}"
+        "{what} has {name} ({key}) = {shown}, expected {expected}"
     )))
 }
 
@@ -354,9 +352,9 @@ pub fn cose_key_pem_from_trailing(trailing: &[u8]) -> Result<String> {
 /// encoding fails.
 pub fn cose_pairs_to_pem(pairs: &[(Value, Value)]) -> Result<String> {
     use p256::pkcs8::{EncodePublicKey, LineEnding};
-    require_cose_int(pairs, 1, "kty", 2)?;
-    require_cose_int(pairs, 3, "alg", -7)?;
-    require_cose_int(pairs, -1, "crv", 1)?;
+    require_cose_int("Credential public key", pairs, 1, "kty", 2)?;
+    require_cose_int("Credential public key", pairs, 3, "alg", -7)?;
+    require_cose_int("Credential public key", pairs, -1, "crv", 1)?;
     cose_to_public_key(pairs)?
         .to_public_key_pem(LineEnding::LF)
         .map_err(|e| Error::Crypto(format!("Public key PEM encode error: {e}")))
