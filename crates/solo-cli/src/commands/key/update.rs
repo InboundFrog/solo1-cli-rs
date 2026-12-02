@@ -141,10 +141,7 @@ fn run_update<B: HidDevice, E: std::fmt::Display + Into<SoloError>>(
     // has the same VID/PID, so wait before the first open.
     crate::errln!("Reconnecting...");
     std::thread::sleep(settle);
-    let bl_hid = retry_open(RECONNECT_INTERVAL, timeout, open, |msg, level| {
-        log::log!(level, "Could not reconnect yet: {msg}. Trying again...");
-    })
-    .map_err(Into::into)?;
+    let bl_hid = retry_open(RECONNECT_INTERVAL, timeout, open, "Could not reconnect yet").map_err(Into::into)?;
 
     // Query bootloader version to select the correct signature.
     let signature = select_signature(&bl_hid, fw_json)?;
