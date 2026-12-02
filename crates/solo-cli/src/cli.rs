@@ -331,7 +331,7 @@ pub enum CredentialCommands {
 pub struct ProgramArgs {
     /// Serial number of device to use. For dfu and aux leave-dfu: the USB serial of the ST DFU device
     /// (0483:df11), which may not be the serial that solo ls shows. Needed when more than one is connected.
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub serial: Option<String>,
 
     #[command(subcommand)]
@@ -507,5 +507,17 @@ mod tests {
     #[test]
     fn bad_credential_id_is_rejected_by_clap() {
         assert!(Cli::try_parse_from(["solo", "key", "sign-file", "!!", "f"]).is_err());
+    }
+
+    #[test]
+    fn program_serial_after_subcommand() {
+        let serial = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
+            Commands::Program(p) => p.serial,
+            other => panic!("{other:?}"),
+        };
+        let want = Some("x".to_owned());
+        assert_eq!(serial(&["solo", "program", "--serial", "x", "dfu", "f.hex"]), want);
+        assert_eq!(serial(&["solo", "program", "dfu", "--serial", "x", "f.hex"]), want);
+        assert_eq!(serial(&["solo", "program", "aux", "leave-dfu", "--serial", "x"]), want);
     }
 }
