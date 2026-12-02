@@ -164,8 +164,8 @@ fn run_update<B: HidDevice, E: std::fmt::Display + Into<SoloError>>(
     drop(bl_hid);
     crate::errln!("Waiting for the key to restart...");
     let version = wait()?;
-    outln!("The key restarted with firmware {version}.");
     check_restart_version(release_tag, &version)?;
+    outln!("The key restarted with firmware {version}.");
     outln!("Firmware update complete!");
     Ok(())
 }
@@ -223,6 +223,10 @@ mod tests {
     }
 
     impl HidDevice for Recorder {
+        fn recv_timeout(&self, _cmd: u8, _timeout: std::time::Duration) -> solo_ctaphid::Result<Vec<u8>> {
+            Err(solo_ctaphid::Error::Timeout)
+        }
+
         fn send_recv(&self, cmd: u8, data: &[u8]) -> solo_ctaphid::Result<Vec<u8>> {
             // The first byte of a bootloader packet is the bootloader command.
             let step = match (cmd, data.first()) {

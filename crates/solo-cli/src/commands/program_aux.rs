@@ -4,6 +4,10 @@ use solo_ctaphid::HidDevice;
 use solo1::bootloader::{bootloader_cmd, build_bootloader_packet};
 use solo1::dfu::DfuDevice;
 use solo1::protocol::{CMD_BOOT, CMD_ENTER_BOOT, CMD_ENTER_DFU, CMD_ENTER_ST_BOOT, CMD_REBOOT, CMD_VERSION};
+use std::time::Duration;
+
+/// How long to wait for an answer after the enter-dfu command. A key that jumps sends none.
+const DFU_REPLY_WAIT: Duration = Duration::from_secs(1);
 
 /// CTAPHID error code "invalid command".
 const CTAPHID_ERR_INVALID_CMD: u8 = 0x01;
@@ -44,28 +48,55 @@ pub fn cmd_leave_bootloader(hid: &impl HidDevice) -> Result<()> {
 /// That firmware handles it only in development ("hacker") builds (`SOLO_HACKER`, line 292).
 /// Nothing here was tried on a key.
 ///
-/// A key that jumps to ST DFU does not reply, so the send does not wait for a reply. The text
-/// is printed when the send worked. It does not show that the key entered ST DFU mode:
-/// firmware 4.1.5 does not handle 0x52 (only `fido2/ctaphid.h` line 29 defines it; tags 1.1.0
-/// and 2.0.0 handled it in hacker builds), and a release-build bootloader answers 0x46 with an
-/// error status. Neither reply is read.
+/// A key that jumps to ST DFU does not reply, so after the send this waits a short time
+/// (`DFU_REPLY_WAIT`) for an answer. No answer in time means the key most likely jumped, and
+/// the text is printed. A CTAPHID error (firmware path) or a non-zero bootloader status
+/// (bootloader path) means the key refused: firmware 4.1.5 does not handle 0x52 (only
+/// `fido2/ctaphid.h` line 29 defines it; tags 1.1.0 and 2.0.0 handled it in hacker builds),
+/// and a release-build bootloader answers 0x46 with an error status. Any other read error
+/// is taken as the key having left the USB bus. No answer does not prove that the key
+/// entered ST DFU mode.
 ///
 /// # Errors
-/// Returns an error if the command cannot be sent to the device, or if the version query
-/// fails with anything other than CTAPHID error 01 (invalid command).
+/// Returns an error if the command cannot be sent to the device, if the version query
+/// fails with anything other than CTAPHID error 01 (invalid command), or if the key
+/// refuses the command.
 pub fn cmd_enter_dfu(hid: &impl HidDevice) -> Result<()> {
-    match bootloader_cmd(hid, CMD_VERSION, 0, &[]) {
-        Ok(_) => hid.send(CMD_BOOT, &build_bootloader_packet(CMD_ENTER_DFU, 0, &[])?)?,
+    let sent = match bootloader_cmd(hid, CMD_VERSION, 0, &[]) {
+        Ok(_) => {
+            hid.send(CMD_BOOT, &build_bootloader_packet(CMD_ENTER_DFU, 0, &[])?)?;
+            CMD_BOOT
+        }
         // Only CTAPHID error 01 (invalid command) means normal firmware, as in the reference
         // tool's `is_solo_bootloader`. Any other error is passed on.
         Err(solo1::Error::Transport(solo_ctaphid::Error::Ctaphid(CTAPHID_ERR_INVALID_CMD))) => {
             log::debug!("bootloader version query got invalid command, so the key runs normal firmware");
             hid.send(CMD_ENTER_ST_BOOT, &[])?;
+            CMD_ENTER_ST_BOOT
         }
         Err(e) => return Err(e.into()),
+    };
+    match hid.recv_timeout(sent, DFU_REPLY_WAIT) {
+        Ok(reply) => {
+            if let Some(&status) = reply.first().filter(|&&s| s != 0) {
+                return Err(refused(sent, &format!("bootloader status 0x{status:02X}")));
+            }
+        }
+        Err(solo_ctaphid::Error::Ctaphid(code)) => return Err(refused(sent, &format!("CTAPHID error {code:02x}"))),
+        Err(e) => log::debug!("no refusal read after enter-dfu ({e}); taking it as the key having jumped"),
     }
     crate::errln!("Entering ST DFU mode...");
     Ok(())
+}
+
+/// Error for a key that answered the enter-dfu command with an error.
+fn refused(sent: u8, answer: &str) -> crate::error::SoloError {
+    let advice = if sent == CMD_BOOT {
+        "The bootloader is not a hacker build, so it does not support this command."
+    } else {
+        "This firmware does not support it. Enter the bootloader first (`solo program aux enter-bootloader`) and run enter-dfu again; only a hacker-build bootloader accepts it."
+    };
+    crate::error::SoloError::DeviceError(format!("The key refused to enter ST DFU mode ({answer}). {advice}"))
 }
 
 /// Leave ST DFU mode.
@@ -80,7 +111,9 @@ pub fn cmd_enter_dfu(hid: &impl HidDevice) -> Result<()> {
 /// or the DFU transfers fail.
 pub fn cmd_leave_dfu(serial: Option<&str>) -> Result<()> {
     crate::errln!("Leaving ST DFU mode...");
-    DfuDevice::open(serial)?.leave_dfu()?;
+    let dfu = DfuDevice::open(serial)?;
+    crate::errln!("Opened ST DFU device, serial: {}", dfu.serial_label());
+    dfu.leave_dfu()?;
     crate::errln!("Please powercycle the device (pull out, plug in again)");
     Ok(())
 }
@@ -145,6 +178,8 @@ mod tests {
         /// If set, the next `send_recv` fails with this error instead of using `version`.
         query_err: RefCell<Option<solo_ctaphid::Error>>,
         send_fails: bool,
+        /// What `recv_timeout` returns; `None` means a timeout.
+        reply: RefCell<Option<solo_ctaphid::Result<Vec<u8>>>>,
         sent: RefCell<Vec<(u8, Vec<u8>)>>,
         queried: RefCell<Vec<(u8, Vec<u8>)>>,
     }
@@ -169,6 +204,13 @@ mod tests {
                 Ok(())
             }
         }
+
+        fn recv_timeout(&self, _cmd: u8, _timeout: Duration) -> solo_ctaphid::Result<Vec<u8>> {
+            self.reply
+                .borrow_mut()
+                .take()
+                .unwrap_or(Err(solo_ctaphid::Error::Timeout))
+        }
     }
 
     fn recorder(bootloader: bool, send_fails: bool) -> Recorder {
@@ -176,6 +218,7 @@ mod tests {
             query_err: RefCell::new(None),
             version: bootloader.then(|| vec![0, 2, 5, 3]),
             send_fails,
+            reply: RefCell::new(None),
             sent: RefCell::new(Vec::new()),
             queried: RefCell::new(Vec::new()),
         }
@@ -225,6 +268,32 @@ mod tests {
         );
         let packet = build_bootloader_packet(CMD_ENTER_DFU, 0, &[]).unwrap();
         assert_eq!(*dev.sent.borrow(), vec![(CMD_BOOT, packet)]);
+    }
+
+    #[test]
+    fn enter_dfu_firmware_error_reply_is_refusal() {
+        let dev = recorder(false, false);
+        *dev.reply.borrow_mut() = Some(Err(solo_ctaphid::Error::Ctaphid(CTAPHID_ERR_INVALID_CMD)));
+        let e = cmd_enter_dfu(&dev).unwrap_err().to_string();
+        assert!(e.contains("refused to enter ST DFU mode"), "{e}");
+        assert!(e.contains("CTAPHID error 01"), "{e}");
+        assert!(e.contains("enter-bootloader"), "{e}");
+    }
+
+    #[test]
+    fn enter_dfu_bootloader_error_status_is_refusal() {
+        let dev = recorder(true, false);
+        *dev.reply.borrow_mut() = Some(Ok(vec![0x01]));
+        let e = cmd_enter_dfu(&dev).unwrap_err().to_string();
+        assert!(e.contains("bootloader status 0x01"), "{e}");
+        assert!(e.contains("not a hacker build"), "{e}");
+    }
+
+    #[test]
+    fn enter_dfu_other_read_error_counts_as_jumped() {
+        let dev = recorder(true, false);
+        *dev.reply.borrow_mut() = Some(Err(solo_ctaphid::Error::Device("gone".into())));
+        cmd_enter_dfu(&dev).unwrap();
     }
 
     #[test]

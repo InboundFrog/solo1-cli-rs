@@ -12,6 +12,25 @@ pub fn is_bootloader(product: Option<&str>) -> bool {
     product.is_some_and(|p| p.contains("Bootloader"))
 }
 
+/// Add a `--host` hint to a "no credentials" (0x2E) getAssertion error. Other errors pass through.
+///
+/// The step and the code stay as they were, so `matches!` checks and the exit code do not change.
+#[must_use]
+pub fn with_host_hint(e: SoloError, host: &str) -> SoloError {
+    match e {
+        SoloError::AuthenticatorError {
+            step,
+            code: 0x2E,
+            message,
+        } => SoloError::AuthenticatorError {
+            step,
+            code: 0x2E,
+            message: format!("{message} for this id and host '{host}'. Was it made with another --host?"),
+        },
+        other => other,
+    }
+}
+
 /// Prompt for the device PIN without echoing it, rejecting an empty entry.
 ///
 /// The PIN is wiped when the returned value is dropped, but not from all memory:
