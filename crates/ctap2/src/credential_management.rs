@@ -515,7 +515,7 @@ mod tests {
     /// deleteCredential: subCommand 6, params {2: descriptor}, auth over `[0x06] || params`.
     #[test]
     fn delete_credential_request_bytes() {
-        let token = [7u8; 32];
+        let token: [u8; 32] = rand::random();
         let dev = MockDevice::new(vec![Ok(vec![0x00])]);
         delete_credential(&dev, &token, vec![9, 8]).unwrap();
 
