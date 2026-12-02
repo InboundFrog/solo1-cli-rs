@@ -1,100 +1,15 @@
 use crate::error::{Result, SoloError};
-use ctap2::cbor::{find_int_key, find_text_key};
-use ctap2::parse_cbor_map_response;
+use ctap2::make_credential::{PackedAttestation, make_credential_attestation};
 use ctaphid::HidDevice;
 use sha2::{Digest, Sha256};
 
-/// Attestation data extracted from a makeCredential response.
-///
-/// `cert_der` is always present. Extraction fails without it. `auth_data`
-/// and `sig` are optional. A response that lacks them is then reported as a
-/// signature-verification failure, not a transport error. A device that gives
-/// a certificate but no matching signature is the counterfeit case that this
-/// command must catch.
-#[derive(Debug)]
-struct AttestationData {
-    /// DER-encoded leaf attestation certificate (`attStmt.x5c[0]`).
-    cert_der: Vec<u8>,
-    /// Raw authenticator data bytes (response key 0x02), if present.
-    auth_data: Option<Vec<u8>>,
-    /// DER-encoded ECDSA signature (`attStmt.sig`), if present.
-    sig: Option<Vec<u8>>,
-}
-
-/// Parse a raw makeCredential CTAP2 response and extract the packed
-/// attestation: certificate (`attStmt.x5c[0]`), authenticator data (key
-/// 0x02), and signature (`attStmt.sig`).
-///
-/// The response must start with a 0x00 status byte followed by a CBOR map.
-/// Key 0x03 of that map is `attStmt`, which must contain an `x5c` array
-/// whose first element is the leaf certificate as a byte string.
-///
-/// In the packed format (`WebAuthn` §8.2), `alg` names the algorithm of the
-/// attestation key. The spec does not fix it to -7. This code accepts only -7
-/// (ES256) and returns an error for any other value or a missing `alg`, because Solo keys only
-/// attest with ES256 and this code cannot verify anything else.
-fn extract_attestation(response: &[u8]) -> Result<AttestationData> {
-    use ciborium::value::Value;
-
-    let pairs = parse_cbor_map_response(response, "makeCredential")?;
-
-    // 0x02: authData — raw authenticator data bytes signed by the attestation key
-    let auth_data = match find_int_key(&pairs, 0x02) {
-        Some(Value::Bytes(b)) => Some(b.clone()),
-        _ => None,
-    };
-
-    // 0x03: attStmt map — contains "alg", "sig", and "x5c" array of DER certs
-    let Some(Value::Map(att_stmt)) = find_int_key(&pairs, 0x03) else {
-        return Err(SoloError::MalformedResponse(
-            "makeCredential response missing attStmt (key 0x03)".into(),
-        ));
-    };
-
-    // "alg" must be -7 (ES256) if present; reject anything else outright.
-    if let Some(Value::Integer(i)) = find_text_key(att_stmt, "alg") {
-        let alg: i64 = (*i)
-            .try_into()
-            .map_err(|_| SoloError::MalformedResponse("attStmt alg out of i64 range".into()))?;
-        if alg != -7 {
-            return Err(SoloError::MalformedResponse(format!(
-                "unsupported attestation algorithm {alg} (expected -7 / ES256)"
-            )));
-        }
-    } else {
-        return Err(SoloError::MalformedResponse(
-            "attStmt missing alg (expected -7 / ES256)".into(),
-        ));
-    }
-
-    // "sig" — DER-encoded ECDSA signature over authData || clientDataHash
-    let sig = match find_text_key(att_stmt, "sig") {
-        Some(Value::Bytes(b)) => Some(b.clone()),
-        _ => None,
-    };
-
-    let cert_der = match find_text_key(att_stmt, "x5c") {
-        Some(Value::Array(certs)) if !certs.is_empty() => match certs.first() {
-            Some(Value::Bytes(b)) => b.clone(),
-            _ => return Err(SoloError::MalformedResponse("x5c[0] is not bytes".into())),
-        },
-        _ => return Err(SoloError::MalformedResponse("attStmt missing x5c array".into())),
-    };
-
-    Ok(AttestationData {
-        cert_der,
-        auth_data,
-        sig,
-    })
-}
-
-/// Check the attestation signature for an extracted [`AttestationData`].
+/// Check the attestation signature for a [`PackedAttestation`].
 ///
 /// Returns `true` only when both `authData` and `attStmt.sig` are present and
 /// the signature verifies over `auth_data || client_data_hash` with the
 /// public key in the attestation certificate.  A missing signature or
 /// authData is treated as a verification failure, never a pass.
-fn attestation_signature_valid(att: &AttestationData, client_data_hash: &[u8]) -> bool {
+fn attestation_signature_valid(att: &PackedAttestation, client_data_hash: &[u8]) -> bool {
     match (&att.auth_data, &att.sig) {
         (Some(auth_data), Some(sig)) => {
             solo1::crypto::verify_attestation_signature(&att.cert_der, auth_data, client_data_hash, sig).is_ok()
@@ -155,14 +70,8 @@ pub fn cmd_verify(hid: &impl HidDevice, json: bool, mut out: impl std::io::Write
 
     crate::errln!("Please press the button on your Solo key");
 
-    // Build a makeCredential request for rp "solokeys.com" and user "verify".
-    let cbor_request = ctap2::build_make_credential("solokeys.com", "verify", &client_data_hash, pin_uv_auth, []);
-
-    // CTAP2 makeCredential (0x01)
-    let response = ctap2::ctap2_call(hid, 0x01, &cbor_request)?;
-
-    // Get the attestation from the response: certificate, authData and signature.
-    let att = extract_attestation(&response)?;
+    // makeCredential for rp "solokeys.com" and user "verify": certificate, authData and signature.
+    let att = make_credential_attestation(hid, "solokeys.com", "verify", &client_data_hash, pin_uv_auth)?;
     let cert_der = &att.cert_der;
 
     // Verify the packed attestation signature (authData || clientDataHash)
@@ -325,65 +234,13 @@ mod tests {
         Sha256::digest(b"solokeys_verify_test").to_vec()
     }
 
-    // ── extract_attestation ──────────────────────────────────────────────
-
-    #[test]
-    fn extract_attestation_full_response() {
-        let hash = verify_client_data_hash();
-        let (cert_der, auth_data, sig) = make_signed_attestation(&hash);
-        let resp = build_make_credential_response(Some(&auth_data), Some(-7), Some(&sig), Some(&cert_der));
-
-        let att = extract_attestation(&resp).expect("extraction should succeed");
-        assert_eq!(att.cert_der, cert_der);
-        assert_eq!(att.auth_data.as_deref(), Some(auth_data.as_slice()));
-        assert_eq!(att.sig.as_deref(), Some(sig.as_slice()));
-    }
-
-    #[test]
-    fn extract_attestation_rejects_wrong_alg() {
-        let resp = build_make_credential_response(
-            Some(b"authdata"),
-            Some(-257), // RS256, not ES256
-            Some(b"sig"),
-            Some(b"cert"),
-        );
-        let err = extract_attestation(&resp).unwrap_err();
-        assert!(
-            err.to_string().contains("-257"),
-            "error should name the unsupported algorithm: {err}"
-        );
-    }
-
-    #[test]
-    fn extract_attestation_rejects_missing_alg() {
-        let resp = build_make_credential_response(Some(b"authdata"), None, Some(b"sig"), Some(b"cert"));
-        assert!(extract_attestation(&resp).is_err());
-    }
-
-    #[test]
-    fn extract_attestation_rejects_missing_x5c() {
-        let resp = build_make_credential_response(Some(b"authdata"), Some(-7), Some(b"sig"), None);
-        assert!(extract_attestation(&resp).is_err());
-    }
-
-    #[test]
-    fn extract_attestation_tolerates_missing_sig_and_auth_data() {
-        // Missing sig/authData is reported via signature_valid=false, not an
-        // extraction error, so the certificate fingerprint can still be shown.
-        let resp = build_make_credential_response(None, Some(-7), None, Some(b"cert"));
-        let att = extract_attestation(&resp).expect("extraction should succeed");
-        assert_eq!(att.cert_der, b"cert");
-        assert!(att.auth_data.is_none());
-        assert!(att.sig.is_none());
-    }
-
     // ── attestation_signature_valid ──────────────────────────────────────
 
     #[test]
     fn signature_valid_accepts_genuine_attestation() {
         let hash = verify_client_data_hash();
         let (cert_der, auth_data, sig) = make_signed_attestation(&hash);
-        let att = AttestationData {
+        let att = PackedAttestation {
             cert_der,
             auth_data: Some(auth_data),
             sig: Some(sig),
@@ -396,7 +253,7 @@ mod tests {
         let hash = verify_client_data_hash();
         let (cert_der, auth_data, mut sig) = make_signed_attestation(&hash);
         *sig.last_mut().unwrap() ^= 0x01;
-        let att = AttestationData {
+        let att = PackedAttestation {
             cert_der,
             auth_data: Some(auth_data),
             sig: Some(sig),
@@ -412,7 +269,7 @@ mod tests {
         let hash = verify_client_data_hash();
         let (genuine_cert, _, _) = make_signed_attestation(&hash);
         let (_, auth_data, attacker_sig) = make_signed_attestation(&hash);
-        let att = AttestationData {
+        let att = PackedAttestation {
             cert_der: genuine_cert,
             auth_data: Some(auth_data),
             sig: Some(attacker_sig),
@@ -424,7 +281,7 @@ mod tests {
     fn signature_valid_rejects_missing_sig() {
         let hash = verify_client_data_hash();
         let (cert_der, auth_data, _) = make_signed_attestation(&hash);
-        let att = AttestationData {
+        let att = PackedAttestation {
             cert_der,
             auth_data: Some(auth_data),
             sig: None,
@@ -436,7 +293,7 @@ mod tests {
     fn signature_valid_rejects_missing_auth_data() {
         let hash = verify_client_data_hash();
         let (cert_der, _, sig) = make_signed_attestation(&hash);
-        let att = AttestationData {
+        let att = PackedAttestation {
             cert_der,
             auth_data: None,
             sig: Some(sig),
@@ -500,7 +357,11 @@ mod tests {
             Some(&cert_der),
         );
         let device = MockDevice::new(vec![Ok(get_info_response()), Ok(mc_resp)]);
-        assert!(cmd_verify(&device, true, std::io::sink()).is_err());
+        let err = cmd_verify(&device, true, std::io::sink()).unwrap_err();
+        assert!(
+            matches!(&err, SoloError::MalformedResponse(m) if m.contains("-8")),
+            "unexpected error: {err}"
+        );
     }
 
     /// Runs `cmd_verify` on a signed response and returns (result, stdout).

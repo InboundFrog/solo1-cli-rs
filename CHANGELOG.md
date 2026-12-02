@@ -59,9 +59,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other crates' tests through its `test-util` feature.
 - CBOR helpers and the CTAP2 protocol code (status codes, clientPIN, key agreement, request builders) are their own
   crate, `crates/ctap2`, with its own error type. `maybe_pin_uv_auth` is generic over the PIN callback's error
-  type. The CTAP2 commands (setPin, changePin, credential management, makeCredential and the hmac-secret
-  challenge-response) live there too: they return data and print nothing, and the CLI keeps the prompts and the
-  output (#189).
+  type. The CTAP2 commands (setPin, changePin, credential management, makeCredential, the hmac-secret
+  challenge-response, reset, the getAssertion of `key sign-file` and the attestation request of `key verify`) live
+  there too: they return data and print nothing, and the CLI keeps the prompts and the output (#189, #350).
 - Solo 1 support (vendor commands, bootloader, ST DFU, firmware files, attestation fingerprints) is its own crate,
   `crates/solo1`, with its own error type. The root package is renamed `solo-cli` (library `solo_cli`) to free the
   `solo1` name; the binary is still `solo1`.
