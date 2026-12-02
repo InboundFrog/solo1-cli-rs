@@ -1,4 +1,4 @@
-/// Clap CLI structure for the `solo` tool.
+//! Clap CLI structure for the `solo` tool.
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
