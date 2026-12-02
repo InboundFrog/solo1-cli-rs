@@ -66,6 +66,8 @@ pub fn select_signature(hid: &impl HidDevice, fw: &FirmwareJson) -> Result<Vec<u
 ///
 /// After the write, the key restarts. This waits until it answers as a normal key again,
 /// for at most `timeout`, and prints its firmware version. `serial` selects the key to wait for.
+/// The caller passes the serial of `hid` when `--serial` is absent
+/// (see `serial_for_reopen`), so a second key plugged in during the wait cannot make it ambiguous.
 ///
 /// # Errors
 /// Returns an error if the firmware JSON cannot be loaded or parsed, if

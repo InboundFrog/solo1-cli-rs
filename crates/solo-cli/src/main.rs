@@ -1,5 +1,6 @@
 use clap::Parser;
 use solo_cli::cli::{AuxCommands, Cli, Commands, CredentialCommands, KeyCommands, ProgramCommands, RngCommands};
+use solo_cli::commands::restart::serial_for_reopen;
 use solo_cli::commands::{key, program, program_aux, top};
 use solo_cli::device::{Key, Model};
 use solo_cli::error;
@@ -277,7 +278,7 @@ fn run_key_command(
 
         KeyCommands::Update { firmware } => {
             key.require(Model::Solo1, "key update")?;
-            key::cmd_update(hid, firmware.as_deref(), serial, timeout)?;
+            key::cmd_update(hid, firmware.as_deref(), serial_for_reopen(serial, hid.info()), timeout)?;
         }
 
         KeyCommands::Credential { command } => match command {
@@ -311,7 +312,8 @@ fn run_program_command(serial: Option<&str>, cmd: ProgramCommands, timeout: std:
     match cmd {
         ProgramCommands::Bootloader { firmware } => {
             let hid = solo1::open(serial, timeout)?;
-            program::cmd_program_bootloader(hid, &firmware, serial, timeout)?;
+            let reopen = serial_for_reopen(serial, hid.info()).map(str::to_owned);
+            program::cmd_program_bootloader(hid, &firmware, reopen.as_deref(), timeout)?;
         }
 
         ProgramCommands::Dfu { firmware } => {

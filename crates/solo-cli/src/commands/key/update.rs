@@ -38,7 +38,9 @@ fn check_restart_version(tag: Option<&str>, reported: &FirmwareVersion) -> Resul
 /// Update the device firmware.
 ///
 /// After the key enters the bootloader, this reconnects to the same serial
-/// number (if given) and keeps trying for up to `timeout`.
+/// number and keeps trying for up to `timeout`. The caller passes the serial of `hid` when
+/// `--serial` is absent (see `serial_for_reopen`), so a second key plugged in during the update
+/// cannot make the reopens ambiguous.
 ///
 /// # Errors
 /// Returns an error if the firmware cannot be loaded from the given file or
