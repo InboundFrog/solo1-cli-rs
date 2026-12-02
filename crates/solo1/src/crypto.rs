@@ -195,6 +195,12 @@ pub const SOLO_TAP_SPKI_FINGERPRINT: &str = "6b50560fef4c768b6e9a7a7749415a7c01d
 /// different value.
 pub const SOLO_HACKER_SPKI_FINGERPRINT: &str = "ac2fb933d680b1f427be5f197856c0ef827b8987d3b5d9546d8030ad8b8e8ac5";
 
+/// Emulation/simulation: SPKI fingerprint of the certificate
+/// `EMULATION_ATTESTATION_CERT` in `firmware.rs`.
+///
+/// A test computes it from that certificate.
+pub const SOLO_EMULATION_SPKI_FINGERPRINT: &str = "fb1031253281d4838235bc33599913ccb2bb6afb5b280bf947c804fdc5e2786d";
+
 // ---------------------------------------------------------------------------
 // New certificate utility functions
 // ---------------------------------------------------------------------------
@@ -648,6 +654,17 @@ mod tests {
         assert_eq!(
             extract_spki_fingerprint(SOLO_V3_ATTESTATION_CERT).expect("spki extract failed"),
             SOLO_SPKI_FINGERPRINT
+        );
+    }
+
+    #[test]
+    fn emulation_spki_fingerprint_matches_emulation_cert() {
+        use crate::firmware::EMULATION_ATTESTATION_CERT;
+        // The cert is the one behind SOLO_EMULATION_FINGERPRINT.
+        assert_eq!(sha256_hex(EMULATION_ATTESTATION_CERT), SOLO_EMULATION_FINGERPRINT);
+        assert_eq!(
+            extract_spki_fingerprint(EMULATION_ATTESTATION_CERT).expect("spki extract failed"),
+            SOLO_EMULATION_SPKI_FINGERPRINT
         );
     }
 
