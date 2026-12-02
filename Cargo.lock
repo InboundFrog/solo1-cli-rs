@@ -2119,7 +2119,6 @@ dependencies = [
  "ctap2",
  "ctrlc",
  "hex",
- "hmac",
  "indicatif",
  "libc",
  "log",
