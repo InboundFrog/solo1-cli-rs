@@ -448,7 +448,8 @@ const IMAGE_PAGE_LEN: usize = 256;
 /// The STM32L432 flash is `FLASH_PAGES * FLASH_PAGE_SIZE` = 256 KiB, which is
 /// 1024 image pages. The bootloader, the firmware and the attestation data all
 /// fit in that. The limit is 4 times that, so that a file with some data
-/// outside the flash (for example option bytes) still merges. At about 538
+/// outside the flash (for example option bytes) can still merge when
+/// `--bypass-strict-flash-checks` is given. At about 538
 /// bytes per page, a full image takes about 2 MiB of memory. Without this
 /// limit, files far apart cost 538 bytes for each byte they hold.
 const MAX_IMAGE_PAGES: usize = 4 * 1024;
@@ -650,11 +651,13 @@ fn parse_attestation_key(raw: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 /// or certificate is invalid (malformed hex key, or a certificate shorter
 /// than 100 bytes), an input HEX file cannot be parsed, an address overflows
 /// 32 bits, or the merged image would need more than [`MAX_IMAGE_PAGES`]
-/// pages.
+/// pages, or data lies outside the flash and `bypass_strict_flash_checks` is
+/// false (see [`check_flash_range`]).
 pub fn merge_hex_text(
     inputs: &[&Path],
     attestation_key: Option<&Path>,
     attestation_cert: Option<&Path>,
+    bypass_strict_flash_checks: bool,
 ) -> Result<Zeroizing<String>> {
     // APPLICATION_END_PAGE_COUNT = 20 (default, for new bootloader)
     const APPLICATION_END_PAGE_COUNT: u32 = 20;
@@ -714,6 +717,10 @@ pub fn merge_hex_text(
 
     // Join consecutive addresses into segments for HEX output
     let segments = image.segments();
+    check_flash_range(
+        segments.iter().map(|(addr, data)| (*addr, data.len())),
+        bypass_strict_flash_checks,
+    )?;
     hex_text(&segments).map(Zeroizing::new)
 }
 
@@ -994,6 +1001,29 @@ mod tests {
         clippy::cast_possible_truncation
     )]
     use super::*;
+
+    /// A HEX file with one byte at `0x0804_0000`, the first address after the flash.
+    const HEX_ONE_PAST_FLASH: &str = ":020000040804EE\n:0100000001FE\n:00000001FF\n";
+    /// A HEX file with one byte at `0x0803_FFFF`, the last address of the flash.
+    const HEX_LAST_IN_FLASH: &str = ":020000040803EF\n:01FFFF000100\n:00000001FF\n";
+
+    #[test]
+    fn merge_hex_text_refuses_data_past_the_flash_unless_bypassed() {
+        let dir = tempfile::tempdir().unwrap();
+        let past = dir.path().join("past.hex");
+        std::fs::write(&past, HEX_ONE_PAST_FLASH).unwrap();
+        let last = dir.path().join("last.hex");
+        std::fs::write(&last, HEX_LAST_IN_FLASH).unwrap();
+
+        let err = merge_hex_text(&[&past], None, None, false).unwrap_err().to_string();
+        assert!(
+            err.contains("0x08040000") && err.contains("--bypass-strict-flash-checks"),
+            "{err}"
+        );
+        let merged = merge_hex_text(&[&past], None, None, true).unwrap();
+        assert!(merged.contains(":0100000001FE"));
+        merge_hex_text(&[&last], None, None, false).unwrap();
+    }
 
     #[test]
     fn check_flash_range_accepts_the_whole_flash() {
@@ -1392,13 +1422,13 @@ mod tests {
         // Normal merge: bootloader + firmware at their usual places.
         let boot = write_hex("boot.hex", 0x0800_0000);
         let fw = write_hex("fw.hex", 0x0800_8000);
-        assert!(merge_hex_text(&[&boot, &fw], None, None).is_ok());
+        assert!(merge_hex_text(&[&boot, &fw], None, None, false).is_ok());
         // Too many files far apart: each one needs its own page.
         let many: Vec<_> = (0..=u32::try_from(MAX_IMAGE_PAGES).unwrap())
             .map(|i| write_hex(&format!("f{i}.hex"), i << 12))
             .collect();
         let refs: Vec<&Path> = many.iter().map(std::path::PathBuf::as_path).collect();
-        let err = merge_hex_text(&refs, None, None).unwrap_err().to_string();
+        let err = merge_hex_text(&refs, None, None, false).unwrap_err().to_string();
         assert!(err.contains("too large") && err.contains("4096"), "{err}");
     }
 

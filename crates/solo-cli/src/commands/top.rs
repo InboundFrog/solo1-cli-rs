@@ -417,9 +417,15 @@ pub fn cmd_mergehex(
     output: &Path,
     attestation_key: Option<&Path>,
     attestation_cert: Option<&Path>,
+    bypass_strict_flash_checks: bool,
 ) -> Result<()> {
     let input_refs: Vec<&Path> = inputs.iter().map(std::path::PathBuf::as_path).collect();
-    let text = merge_hex_text(&input_refs, attestation_key, attestation_cert)?;
+    let text = merge_hex_text(
+        &input_refs,
+        attestation_key,
+        attestation_cert,
+        bypass_strict_flash_checks,
+    )?;
     if attestation_key.is_some() {
         write_private_key(output, &text)?;
     } else {
@@ -1486,10 +1492,10 @@ mod tests {
         std::fs::write(&out, "old").unwrap();
         std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        super::cmd_mergehex(std::slice::from_ref(&hex), &out, Some(&key), Some(&cert)).unwrap();
+        super::cmd_mergehex(std::slice::from_ref(&hex), &out, Some(&key), Some(&cert), false).unwrap();
 
         assert_eq!(std::fs::metadata(&out).unwrap().permissions().mode() & 0o777, 0o600);
-        let expected = solo1::firmware::merge_hex_text(&[hex.as_path()], Some(&key), Some(&cert)).unwrap();
+        let expected = solo1::firmware::merge_hex_text(&[hex.as_path()], Some(&key), Some(&cert), false).unwrap();
         assert_eq!(std::fs::read_to_string(&out).unwrap(), expected.as_str());
     }
 
@@ -1504,7 +1510,7 @@ mod tests {
         let out = dir.path().join("out.hex");
         std::os::unix::fs::symlink(&target, &out).unwrap();
 
-        let err = super::cmd_mergehex(&[hex], &out, Some(&key), Some(&cert)).unwrap_err();
+        let err = super::cmd_mergehex(&[hex], &out, Some(&key), Some(&cert), false).unwrap_err();
 
         assert!(err.to_string().contains("not a regular file"), "{err}");
         assert!(std::fs::symlink_metadata(&out).unwrap().file_type().is_symlink());
@@ -1521,17 +1527,33 @@ mod tests {
         std::fs::write(&out, "old").unwrap();
         std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        super::cmd_mergehex(std::slice::from_ref(&hex), &out, None, None).unwrap();
+        super::cmd_mergehex(std::slice::from_ref(&hex), &out, None, None, false).unwrap();
 
         assert_eq!(std::fs::metadata(&out).unwrap().permissions().mode() & 0o777, 0o644);
-        let expected = solo1::firmware::merge_hex_text(&[hex.as_path()], None, None).unwrap();
+        let expected = solo1::firmware::merge_hex_text(&[hex.as_path()], None, None, false).unwrap();
         assert_eq!(std::fs::read_to_string(&out).unwrap(), expected.as_str());
 
         let target = dir.path().join("target");
         let link = dir.path().join("link.hex");
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        super::cmd_mergehex(&[hex], &link, None, None).unwrap();
+        super::cmd_mergehex(&[hex], &link, None, None, false).unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), expected.as_str());
+    }
+
+    /// Data past the flash: no output file without the flag, a merged file with it.
+    #[test]
+    fn test_mergehex_refuses_data_outside_the_flash_unless_bypassed() {
+        let dir = tempfile::tempdir().unwrap();
+        let hex = dir.path().join("past.hex");
+        std::fs::write(&hex, ":020000040804EE\n:0100000001FE\n:00000001FF\n").unwrap();
+        let out = dir.path().join("out.hex");
+
+        let err = super::cmd_mergehex(std::slice::from_ref(&hex), &out, None, None, false).unwrap_err();
+        assert!(err.to_string().contains("--bypass-strict-flash-checks"), "{err}");
+        assert!(!out.exists(), "nothing may be written on failure");
+
+        super::cmd_mergehex(std::slice::from_ref(&hex), &out, None, None, true).unwrap();
+        assert!(out.exists());
     }
 
     /// Without an attestation key, a write error names the output path and
@@ -1542,7 +1564,7 @@ mod tests {
         let (hex, _, _) = mergehex_inputs(dir.path());
         let out = dir.path().join("no_such_dir").join("out.hex");
 
-        let err = super::cmd_mergehex(&[hex], &out, None, None).unwrap_err();
+        let err = super::cmd_mergehex(&[hex], &out, None, None, false).unwrap_err();
 
         assert!(err.to_string().contains(&out.display().to_string()), "{err}");
         assert!(

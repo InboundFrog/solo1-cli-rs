@@ -4,7 +4,7 @@ use std::time::Duration;
 use crate::commands::restart::{RECONNECT_INTERVAL, retry_open, wait_for_normal_key};
 use crate::error::{Result, SoloError};
 use solo_ctaphid::HidDevice;
-use solo1::firmware::{FirmwareJson, FirmwareVersion};
+use solo1::firmware::{FirmwareJson, FirmwareVersion, check_flash_range};
 
 /// Wait after entering the bootloader, so the old firmware is gone before the first open.
 const RECONNECT_SETTLE: Duration = Duration::from_millis(1500);
@@ -54,6 +54,7 @@ pub fn cmd_update(
     firmware_file: Option<&Path>,
     serial: Option<&str>,
     timeout: Duration,
+    bypass_strict_flash_checks: bool,
 ) -> Result<()> {
     use crate::github::{download_url, fetch_latest_release};
     use solo1::firmware::{FIRMWARE_RELEASES_REPO, is_firmware_asset};
@@ -77,6 +78,10 @@ pub fn cmd_update(
             .map_err(|e| SoloError::FirmwareError(format!("Firmware JSON UTF-8 error: {e}")))?;
         serde_json::from_str(&json_str)?
     };
+
+    // Check before the key enters the bootloader. `run_update` decodes the firmware again.
+    let (flash_start, firmware_bytes) = fw_json.firmware_binary()?;
+    check_flash_range([(flash_start, firmware_bytes.len())], bypass_strict_flash_checks)?;
 
     run_update(
         hid,
@@ -298,6 +303,22 @@ mod tests {
         let err = run(&log, None, false, good_replies(), V415).unwrap_err();
         assert!(err.to_string().contains("no key"), "{err}");
         assert_eq!(*log.borrow(), ["enter_boot", "open"]);
+    }
+
+    #[test]
+    fn data_past_the_flash_is_refused_before_the_key_enters_the_bootloader() {
+        let dir = tempfile::tempdir().unwrap();
+        let hex = b":020000040804EE\n:0100000001FE\n:00000001FF\n";
+        let json = solo1::firmware::create_firmware_json(hex, &[0x01; 64]);
+        let path = dir.path().join("past.json");
+        std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+        let log = Log::default();
+        let key = recorder(&log, vec![], false);
+
+        let err = cmd_update(&key, Some(&path), Some("no-such-serial"), Duration::ZERO, false).unwrap_err();
+
+        assert!(err.to_string().contains("--bypass-strict-flash-checks"), "{err}");
+        assert!(log.borrow().is_empty(), "{:?}", log.borrow());
     }
 
     #[test]

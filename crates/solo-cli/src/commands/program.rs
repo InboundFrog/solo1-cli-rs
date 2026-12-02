@@ -10,7 +10,7 @@ use crate::error::{Result, SoloError};
 use solo_ctaphid::HidDevice;
 use solo1::bootloader;
 use solo1::dfu::DfuDevice;
-use solo1::firmware::{self, FirmwareJson, FirmwareVersion};
+use solo1::firmware::{self, FirmwareJson, FirmwareVersion, check_flash_range};
 
 /// Write `firmware` to the device starting at `base_addr` with a progress bar,
 /// then send `CMD_DONE` with `signature` so the bootloader verifies and reboots.
@@ -78,8 +78,11 @@ pub fn cmd_program_bootloader(
     firmware_json: &Path,
     serial: Option<&str>,
     timeout: Duration,
+    bypass_strict_flash_checks: bool,
 ) -> Result<()> {
-    program_bootloader_then(hid, firmware_json, || wait_for_normal_key(serial, timeout))
+    program_bootloader_then(hid, firmware_json, bypass_strict_flash_checks, || {
+        wait_for_normal_key(serial, timeout)
+    })
 }
 
 /// Write the firmware, close the device, then run `wait` and print the version it returns.
@@ -87,11 +90,13 @@ pub fn cmd_program_bootloader(
 fn program_bootloader_then(
     hid: impl HidDevice,
     firmware_json: &Path,
+    bypass_strict_flash_checks: bool,
     wait: impl FnOnce() -> Result<FirmwareVersion>,
 ) -> Result<()> {
     log::debug!("Loading firmware JSON: {}", firmware_json.display());
     let fw = FirmwareJson::from_file(firmware_json)?;
     let (flash_start, firmware_bytes) = fw.firmware_binary()?;
+    check_flash_range([(flash_start, firmware_bytes.len())], bypass_strict_flash_checks)?;
 
     outln!("Firmware size: {} bytes", firmware_bytes.len());
     outln!("Flash start:   0x{flash_start:08X}");
@@ -137,11 +142,12 @@ fn readback_error(e: solo1::Error) -> SoloError {
 /// # Errors
 /// Returns an error if the HEX file cannot be parsed, if no single DFU device
 /// can be chosen or opened, if DFU programming fails, or if the flash read back differs from the firmware.
-pub fn cmd_program_dfu(firmware_hex: &Path, serial: Option<&str>) -> Result<()> {
+pub fn cmd_program_dfu(firmware_hex: &Path, serial: Option<&str>, bypass_strict_flash_checks: bool) -> Result<()> {
     use solo1::firmware::parse_hex_file;
 
     crate::errln!("Parsing firmware HEX file: {}", firmware_hex.display());
     let (base_addr, firmware_bytes) = parse_hex_file(firmware_hex)?;
+    check_flash_range([(base_addr, firmware_bytes.len())], bypass_strict_flash_checks)?;
     outln!(
         "Base address: 0x{:08X}, size: {} bytes",
         base_addr,
@@ -228,7 +234,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (dev, dropped) = device(good_replies());
         let mut waited = false;
-        program_bootloader_then(dev, &firmware_file(&dir), || {
+        program_bootloader_then(dev, &firmware_file(&dir), false, || {
             waited = true;
             assert!(dropped.get(), "the device must be closed before the wait");
             Ok(FirmwareVersion::new(4, 1, 5))
@@ -241,7 +247,7 @@ mod tests {
     fn wait_error_is_returned() {
         let dir = tempfile::tempdir().unwrap();
         let (dev, _) = device(good_replies());
-        let r = program_bootloader_then(dev, &firmware_file(&dir), || {
+        let r = program_bootloader_then(dev, &firmware_file(&dir), false, || {
             Err(SoloError::FirmwareError("did not restart".into()))
         });
         assert!(r.unwrap_err().to_string().contains("did not restart"));
@@ -252,10 +258,52 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // The write is answered with a bootloader error status.
         let (dev, _) = device(vec![Ok(vec![0, 3, 0, 0]), Ok(vec![1])]);
-        let r = program_bootloader_then(dev, &firmware_file(&dir), || {
+        let r = program_bootloader_then(dev, &firmware_file(&dir), false, || {
             panic!("must not wait after a failed write")
         });
         assert!(r.is_err());
+    }
+
+    /// A firmware file with one HEX byte at `0x0804_0000`, just past the flash.
+    fn past_flash_file(dir: &tempfile::TempDir) -> std::path::PathBuf {
+        let hex = b":020000040804EE\n:0100000001FE\n:00000001FF\n";
+        let json = solo1::firmware::create_firmware_json(hex, &[0x01; 64]);
+        let path = dir.path().join("past.json");
+        std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+        path
+    }
+
+    #[test]
+    fn data_past_the_flash_is_refused_before_any_device_call() {
+        let dir = tempfile::tempdir().unwrap();
+        // No replies: a device call would fail with another error.
+        let (dev, _) = device(vec![]);
+        let r = program_bootloader_then(dev, &past_flash_file(&dir), false, || {
+            panic!("must not wait after a refused firmware")
+        });
+        let text = r.unwrap_err().to_string();
+        assert!(
+            text.contains("outside the flash") && text.contains("--bypass-strict-flash-checks"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn data_past_the_flash_goes_on_with_the_bypass() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dev, _) = device(good_replies());
+        program_bootloader_then(dev, &past_flash_file(&dir), true, || Ok(FirmwareVersion::new(4, 1, 5))).unwrap();
+    }
+
+    #[test]
+    fn dfu_refuses_data_past_the_flash_before_opening_a_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("past.hex");
+        std::fs::write(&path, ":020000040804EE\n:0100000001FE\n:00000001FF\n").unwrap();
+        let text = cmd_program_dfu(&path, Some("no-such-serial"), false)
+            .unwrap_err()
+            .to_string();
+        assert!(text.contains("outside the flash"), "{text}");
     }
 
     #[test]
