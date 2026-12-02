@@ -8,6 +8,7 @@ pub mod client_pin;
 pub mod credential_management;
 pub mod error;
 pub mod hmac_secret;
+pub mod make_credential;
 
 pub use error::{Error, Result};
 
