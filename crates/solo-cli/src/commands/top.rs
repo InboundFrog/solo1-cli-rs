@@ -1,4 +1,4 @@
-/// Top-level commands: version, genkey, sign, verify-file, mergehex, ls.
+//! Top-level commands: version, genkey, sign, verify-file, mergehex, ls.
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -137,7 +137,20 @@ fn write_private_key_inner(path: &Path, contents: &str) -> std::io::Result<()> {
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&temp)?;
+        .open(&temp)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                std::io::Error::new(
+                    e.kind(),
+                    format!(
+                        "temporary file {} already exists; remove it if no other solo command is running",
+                        temp.display()
+                    ),
+                )
+            } else {
+                e
+            }
+        })?;
     // Keep this `sync_all`: it makes the key reach the disk before the rename.
     // No test fails if it is removed, so do not delete it as unneeded.
     let result = file
@@ -1281,6 +1294,9 @@ mod tests {
         let err = write_private_key(&path, KEY_PEM).unwrap_err();
 
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        let msg = err.to_string();
+        assert!(msg.contains(&temp.display().to_string()), "{msg}");
+        assert!(msg.contains("remove it"), "{msg}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
         assert_eq!(std::fs::read_to_string(&temp).unwrap(), "foreign");
     }
