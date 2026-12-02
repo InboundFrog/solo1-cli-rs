@@ -4,6 +4,7 @@
 //! Device-neutral; runs over any [`solo_ctaphid::HidDevice`].
 pub mod authdata;
 pub mod cbor;
+pub mod client_pin;
 pub mod error;
 
 pub use error::{Error, Result};
