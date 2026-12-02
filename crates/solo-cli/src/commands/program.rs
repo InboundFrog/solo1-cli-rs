@@ -10,7 +10,7 @@ use crate::error::{Result, SoloError};
 use solo_ctaphid::HidDevice;
 use solo1::bootloader;
 use solo1::dfu::DfuDevice;
-use solo1::firmware::{self, FirmwareJson, FirmwareVersion, check_flash_range};
+use solo1::firmware::{self, FirmwareJson, FirmwareVersion, check_application_range, check_flash_range};
 
 /// Write `firmware` to the device starting at `base_addr` with a progress bar,
 /// then send `CMD_DONE` with `signature` so the bootloader verifies and reboots.
@@ -46,18 +46,26 @@ pub fn write_firmware(
     Ok(())
 }
 
-/// Read the bootloader version, report it, and pick the matching signature.
+/// Read the bootloader version, report it, check that the firmware lies in the
+/// area that bootloader accepts for writes, and pick the matching signature.
+///
+/// The check cannot be bypassed: the key refuses data outside the area or writes
+/// it to another address, and an image that starts inside the area and runs past
+/// its end is refused only after the first write has erased the application.
+/// Call this before the first write.
 ///
 /// # Errors
-/// Returns an error if signature selection fails (a malformed version
+/// Returns an error if the firmware lies outside the write area of the
+/// bootloader, or if signature selection fails (a malformed version
 /// constraint, or a signature that is not valid websafe base64).
-pub fn select_signature(hid: &impl HidDevice, fw: &FirmwareJson) -> Result<Vec<u8>> {
+pub fn select_signature(hid: &impl HidDevice, fw: &FirmwareJson, flash_start: u32, len: usize) -> Result<Vec<u8>> {
     let version = firmware::read_bootloader_version(hid);
     if let Some(v) = &version {
         crate::errln!("Bootloader version: {v}");
     } else {
         crate::errln!("Could not read bootloader version; using default signature.");
     }
+    check_application_range([(flash_start, len)], version.as_ref())?;
     Ok(fw.signature_for_bootloader(version.as_ref())?)
 }
 
@@ -78,11 +86,8 @@ pub fn cmd_program_bootloader(
     firmware_json: &Path,
     serial: Option<&str>,
     timeout: Duration,
-    bypass_strict_flash_checks: bool,
 ) -> Result<()> {
-    program_bootloader_then(hid, firmware_json, bypass_strict_flash_checks, || {
-        wait_for_normal_key(serial, timeout)
-    })
+    program_bootloader_then(hid, firmware_json, || wait_for_normal_key(serial, timeout))
 }
 
 /// Write the firmware, close the device, then run `wait` and print the version it returns.
@@ -90,23 +95,21 @@ pub fn cmd_program_bootloader(
 fn program_bootloader_then(
     hid: impl HidDevice,
     firmware_json: &Path,
-    bypass_strict_flash_checks: bool,
     wait: impl FnOnce() -> Result<FirmwareVersion>,
 ) -> Result<()> {
     log::debug!("Loading firmware JSON: {}", firmware_json.display());
     let fw = FirmwareJson::from_file(firmware_json)?;
     let (flash_start, firmware_bytes) = fw.firmware_binary()?;
-    check_flash_range([(flash_start, firmware_bytes.len())], bypass_strict_flash_checks)?;
 
     outln!("Firmware size: {} bytes", firmware_bytes.len());
     outln!("Flash start:   0x{flash_start:08X}");
     log::debug!("Firmware SHA256: {}", hex::encode(Sha256::digest(&firmware_bytes)));
 
     // Read the bootloader version before writing. The version decides which
-    // signature to use. The BootVersion command also clears the bootloader's
+    // signature to use and which addresses the key accepts. The BootVersion command also clears the bootloader's
     // internal has_erased flag, so sending it after writes start would erase
     // the application again. The Python tool uses the same order.
-    let signature = select_signature(&hid, &fw)?;
+    let signature = select_signature(&hid, &fw, flash_start, firmware_bytes.len())?;
     log::debug!("Signature ({} bytes): {}", signature.len(), hex::encode(&signature));
 
     write_firmware(&hid, flash_start, &firmware_bytes, &signature, "Finalizing firmware...")?;
@@ -239,7 +242,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (dev, dropped) = device(good_replies());
         let mut waited = false;
-        program_bootloader_then(dev, &firmware_file(&dir), false, || {
+        program_bootloader_then(dev, &firmware_file(&dir), || {
             waited = true;
             assert!(dropped.get(), "the device must be closed before the wait");
             Ok(FirmwareVersion::new(4, 1, 5))
@@ -252,7 +255,7 @@ mod tests {
     fn wait_error_is_returned() {
         let dir = tempfile::tempdir().unwrap();
         let (dev, _) = device(good_replies());
-        let r = program_bootloader_then(dev, &firmware_file(&dir), false, || {
+        let r = program_bootloader_then(dev, &firmware_file(&dir), || {
             Err(SoloError::FirmwareError("did not restart".into()))
         });
         assert!(r.unwrap_err().to_string().contains("did not restart"));
@@ -263,7 +266,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // The write is answered with a bootloader error status.
         let (dev, _) = device(vec![Ok(vec![0, 3, 0, 0]), Ok(vec![1])]);
-        let r = program_bootloader_then(dev, &firmware_file(&dir), false, || {
+        let r = program_bootloader_then(dev, &firmware_file(&dir), || {
             panic!("must not wait after a failed write")
         });
         assert!(r.is_err());
@@ -279,25 +282,35 @@ mod tests {
     }
 
     #[test]
-    fn data_past_the_flash_is_refused_before_any_device_call() {
+    fn data_outside_the_write_area_is_refused_after_the_version_and_before_any_write() {
         let dir = tempfile::tempdir().unwrap();
-        // No replies: a device call would fail with another error.
-        let (dev, _) = device(vec![]);
-        let r = program_bootloader_then(dev, &past_flash_file(&dir), false, || {
+        // Only the version reply: a write would fail with another error.
+        let (dev, _) = device(vec![Ok(vec![0, 3, 0, 0])]);
+        let r = program_bootloader_then(dev, &past_flash_file(&dir), || {
             panic!("must not wait after a refused firmware")
         });
         let text = r.unwrap_err().to_string();
         assert!(
-            text.contains("outside the flash") && text.contains("--bypass-strict-flash-checks"),
+            text.contains("0x08005000..0x08035FF8") && text.contains("Nothing was written"),
             "{text}"
         );
     }
 
     #[test]
-    fn data_past_the_flash_goes_on_with_the_bypass() {
+    fn write_area_follows_the_bootloader_version() {
         let dir = tempfile::tempdir().unwrap();
-        let (dev, _) = device(good_replies());
-        program_bootloader_then(dev, &past_flash_file(&dir), true, || Ok(FirmwareVersion::new(4, 1, 5))).unwrap();
+        // A raw image from the start of the area that ends 8 bytes past the end for new bootloaders.
+        let len = usize::try_from(firmware::application_end_addr(None) - firmware::APPLICATION_START_ADDR).unwrap() + 8;
+        let json = solo1::firmware::create_firmware_json(&vec![0xAB; len], &[0x01; 64]);
+        let path = dir.path().join("edge.json");
+        std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+        let (new, _) = device(vec![Ok(vec![0, 3, 0, 0])]);
+        program_bootloader_then(new, &path, || panic!("refused")).unwrap_err();
+        // The version, one reply for each write chunk, and done.
+        let mut replies = vec![Ok(vec![0, 2, 5, 3])];
+        replies.extend((0..=len.div_ceil(solo1::bootloader::CHUNK_SIZE)).map(|_| Ok(vec![0])));
+        let (old, _) = device(replies);
+        program_bootloader_then(old, &path, || Ok(FirmwareVersion::new(2, 5, 3))).unwrap();
     }
 
     #[test]

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `solo mergehex` and `solo program dfu` now refuse firmware data outside the flash, `0x08000000..0x08040000`. The
+  error names the first and the last address outside it. Nothing is written. The new option
+  `--bypass-strict-flash-checks` turns the error into a warning and the command goes on. `solo program bootloader`
+  and `solo key update` have no such option. They check the write area of the bootloader instead, which is smaller.
+  (#285, #329)
 - Initial Solo 2 support (not yet tested on hardware). `solo ls` lists Solo 1 and Solo 2 keys with a model column, and
   `solo key` opens either. CTAPHID and CTAP2 commands work on both, as do `version` and `rng`; Solo 1-only commands
   refuse to run on a Solo 2 instead of sending a vendor command code that means something else there.
@@ -89,6 +94,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `key credential create` and `key challenge-response` now check that the authData from the key is for the host that
   was sent (its rpIdHash is the SHA-256 of the host), as `sign-file` and `verify-file` already did. With `credential
   create`, the error names the credential id, because the credential is already on the key. (#320)
+- `solo program bootloader` and `solo key update` now check, after they read the bootloader version and before the
+  first write, that all firmware data lies in the area the bootloader accepts for writes: `0x08005000` up to
+  `0x08035FF8` (`0x080367F8` for bootloaders up to 2.5.3). Before, an image that started inside the area and ran past
+  its end was refused by the key part way through, after the first write had erased the application, and the key
+  stayed in bootloader mode with no application. The error names the first and the last address outside the area and
+  says that nothing was written. Addresses whose top byte is not `0x08` are always refused, because the bootloader
+  reads only 3 address bytes and would write that data to another place in the flash.
+  There is no option to skip this check. (#327)
 - CTAP2 status messages were shifted by one code (for example, a wrong PIN was reported as "PIN blocked"). (#96)
 - `solo sign` now signs a single SHA-256 digest and writes a raw 64-byte signature, as the Solo 1 bootloader expects.
   Sign again any firmware file that an earlier version of this tool signed. (#98)

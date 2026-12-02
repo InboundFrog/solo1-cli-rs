@@ -4,7 +4,7 @@ use std::time::Duration;
 use crate::commands::restart::{RECONNECT_INTERVAL, retry_open, wait_for_normal_key};
 use crate::error::{Result, SoloError};
 use solo_ctaphid::HidDevice;
-use solo1::firmware::{FirmwareJson, FirmwareVersion, check_flash_range};
+use solo1::firmware::{FirmwareJson, FirmwareVersion, LAST_BOOTLOADER_WITH_19_PAGES, check_application_range};
 
 /// Wait after entering the bootloader, so the old firmware is gone before the first open.
 const RECONNECT_SETTLE: Duration = Duration::from_millis(1500);
@@ -54,7 +54,6 @@ pub fn cmd_update(
     firmware_file: Option<&Path>,
     serial: Option<&str>,
     timeout: Duration,
-    bypass_strict_flash_checks: bool,
 ) -> Result<()> {
     use crate::github::GITHUB_API;
     use solo1::firmware::FIRMWARE_RELEASES_REPO;
@@ -69,9 +68,13 @@ pub fn cmd_update(
         fw_json
     };
 
-    // Check before the key enters the bootloader. `run_update` decodes the firmware again.
+    // Check before the key enters the bootloader, against the widest area any bootloader accepts.
+    // `run_update` checks again with the version the key reports. It decodes the firmware again.
     let (flash_start, firmware_bytes) = fw_json.firmware_binary()?;
-    check_flash_range([(flash_start, firmware_bytes.len())], bypass_strict_flash_checks)?;
+    check_application_range(
+        [(flash_start, firmware_bytes.len())],
+        Some(&LAST_BOOTLOADER_WITH_19_PAGES),
+    )?;
 
     run_update(
         hid,
@@ -144,7 +147,13 @@ fn run_update<B: HidDevice, E: std::fmt::Display + Into<SoloError>>(
     let bl_hid = retry_open(RECONNECT_INTERVAL, timeout, open, "Could not reconnect yet").map_err(Into::into)?;
 
     // Query bootloader version to select the correct signature.
-    let signature = select_signature(&bl_hid, fw_json)?;
+    // The key is in bootloader mode but nothing is written yet, so the application is intact.
+    let signature = select_signature(&bl_hid, fw_json, flash_start, firmware_bytes.len()).map_err(|e| match e {
+        SoloError::FirmwareError(m) => SoloError::FirmwareError(format!(
+            "{m}\nThe key is still in bootloader mode. Unplug it and plug it in again."
+        )),
+        other => other,
+    })?;
     log::debug!(
         "Using signature ({} bytes): {}",
         signature.len(),
@@ -329,10 +338,74 @@ mod tests {
         let log = Log::default();
         let key = recorder(&log, vec![], false);
 
-        let err = cmd_update(&key, Some(&path), Some("no-such-serial"), Duration::ZERO, false).unwrap_err();
+        let err = cmd_update(&key, Some(&path), Some("no-such-serial"), Duration::ZERO).unwrap_err();
 
-        assert!(err.to_string().contains("--bypass-strict-flash-checks"), "{err}");
+        assert!(err.to_string().contains("Nothing was written"), "{err}");
         assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+    }
+
+    /// A raw image from the start of the write area up to `end`.
+    fn image_ending_at(dir: &tempfile::TempDir, end: u32) -> std::path::PathBuf {
+        let len = usize::try_from(end.saturating_sub(solo1::firmware::APPLICATION_START_ADDR)).unwrap();
+        let json = solo1::firmware::create_firmware_json(&vec![0xAB; len], &[0x01; 64]);
+        let path = dir.path().join("edge.json");
+        std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+        path
+    }
+
+    #[test]
+    fn data_that_only_an_old_bootloader_accepts_passes_the_early_check() {
+        let dir = tempfile::tempdir().unwrap();
+        // Ends at 0x0803_6000: past the end for new bootloaders (0x0803_5FF8), inside for 2.5.3.
+        let path = image_ending_at(&dir, 0x0803_6000);
+        let log = Log::default();
+        let key = recorder(&log, vec![], false);
+
+        // The key is told to enter the bootloader, then the reopen fails.
+        cmd_update(&key, Some(&path), Some("no-such-serial"), Duration::ZERO).unwrap_err();
+
+        assert_eq!(*log.borrow(), ["enter_boot"]);
+    }
+
+    #[test]
+    fn data_outside_the_area_of_every_bootloader_is_refused_before_the_bootloader() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = image_ending_at(&dir, 0x0803_6801);
+        let log = Log::default();
+        let key = recorder(&log, vec![], false);
+
+        let err = cmd_update(&key, Some(&path), Some("no-such-serial"), Duration::ZERO)
+            .unwrap_err()
+            .to_string();
+
+        // The key was not told to enter the bootloader, so there is no hint about it.
+        assert!(!err.contains("Unplug"), "{err}");
+        assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+    }
+
+    #[test]
+    fn refusal_after_the_version_read_says_the_key_is_still_in_bootloader_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = image_ending_at(&dir, 0x0803_6000);
+        let fw = FirmwareJson::from_file(&path).unwrap();
+        let log = Log::default();
+        let old_key = recorder(&log, vec![], false);
+        // Only the version reply (4.1.5): a write would fail with another error.
+        let mut bl = Some(recorder(&log, vec![Ok(vec![0, 4, 1, 5])], true));
+        let err = run_update(
+            &old_key,
+            &fw,
+            None,
+            Duration::ZERO,
+            Duration::ZERO,
+            move || bl.take().ok_or_else(|| SoloError::DeviceError("no key".into())),
+            || panic!("must not wait after a refused firmware"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("Nothing was written"), "{err}");
+        assert!(err.contains("Unplug it and plug it in again"), "{err}");
+        assert!(!log.borrow().contains(&"write"), "{:?}", log.borrow());
     }
 
     #[test]
@@ -340,7 +413,9 @@ mod tests {
         let log = Log::default();
         // The write is answered with a bootloader error status.
         let replies = vec![Ok(vec![0, 3, 0, 0]), Ok(vec![1])];
-        run(&log, None, true, replies, V415).unwrap_err();
+        let err = run(&log, None, true, replies, V415).unwrap_err().to_string();
+        // After a write the application may be erased, so replugging would not help.
+        assert!(!err.contains("Unplug"), "{err}");
         assert!(!log.borrow().contains(&"wait"), "{:?}", log.borrow());
     }
 
