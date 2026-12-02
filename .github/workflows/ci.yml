@@ -25,6 +25,9 @@ jobs:
       working-directory: .
       # hidapi / libudev-sys link against these.
       apt-packages: libudev-dev libusb-1.0-0-dev pkg-config
+      # Runs after lint, build and test. Broken intra-doc links and other
+      # rustdoc warnings fail the job.
+      extra-command: 'RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked'
 
   # The same checks on macOS. The reusable workflow takes a `runs-on` input,
   # installs apt packages on Linux only (hidapi needs none on macOS), and its
