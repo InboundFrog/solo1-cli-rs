@@ -121,6 +121,13 @@ fn poll_sleep(poll_timeout_ms: u32) -> Duration {
     Duration::from_millis(u64::from(poll_timeout_ms)).min(DFU_MAX_POLL_SLEEP)
 }
 
+/// The serial number for messages, or the reason it could not be read.
+fn serial_label<E: std::fmt::Display>(serial: &std::result::Result<String, E>) -> String {
+    serial
+        .as_ref()
+        .map_or_else(|e| format!("unknown serial ({e})"), Clone::clone)
+}
+
 /// Choose one device from `candidates`, a list of (device, USB serial number).
 ///
 /// With `serial`, only a device with that serial number is chosen. Without it,
@@ -140,10 +147,7 @@ fn select_device<T, E: std::fmt::Display>(
     let count = candidates.len();
     let listed = candidates
         .iter()
-        .map(|(_, s)| {
-            s.as_ref()
-                .map_or_else(|e| format!("unknown serial ({e})"), Clone::clone)
-        })
+        .map(|(_, s)| serial_label(s))
         .collect::<Vec<_>>()
         .join(", ");
     let Some(wanted) = serial else {
@@ -835,6 +839,15 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("2 ST DFU devices") && msg.contains("--serial"), "{msg}");
         assert!(msg.contains('A') && msg.contains("unknown serial (no access)"), "{msg}");
+    }
+
+    #[test]
+    fn test_serial_label() {
+        assert_eq!(serial_label(&Ok::<_, &str>("A1".to_string())), "A1");
+        assert_eq!(
+            serial_label(&Err::<String, _>("no access")),
+            "unknown serial (no access)"
+        );
     }
 
     #[test]
