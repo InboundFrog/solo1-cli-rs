@@ -28,6 +28,13 @@ pub trait HidDevice {
     /// # Errors
     /// Returns an error if sending the command to the device fails.
     fn send(&self, cmd: u8, data: &[u8]) -> crate::Result<()>;
+
+    /// Wait up to `timeout` for the response to an earlier [`send`](Self::send) of `cmd`.
+    ///
+    /// # Errors
+    /// Returns [`Error::Timeout`] if no response arrives in time, or the transport error
+    /// if reading fails or the key answers with a CTAPHID error.
+    fn recv_timeout(&self, cmd: u8, timeout: std::time::Duration) -> crate::Result<Vec<u8>>;
 }
 
 // CTAPHID protocol constants
@@ -70,6 +77,10 @@ pub mod mock {
     }
 
     impl HidDevice for MockDevice {
+        fn recv_timeout(&self, _cmd: u8, _timeout: std::time::Duration) -> crate::Result<Vec<u8>> {
+            Err(crate::Error::Timeout)
+        }
+
         fn send_recv(&self, _cmd: u8, _data: &[u8]) -> crate::Result<Vec<u8>> {
             self.responses
                 .borrow_mut()

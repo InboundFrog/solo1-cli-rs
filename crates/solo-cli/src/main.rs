@@ -430,6 +430,10 @@ mod tests {
             release: Mutex<Receiver<()>>,
         }
         impl solo_ctaphid::HidDevice for WaitingDevice {
+            fn recv_timeout(&self, _cmd: u8, _timeout: std::time::Duration) -> solo_ctaphid::Result<Vec<u8>> {
+                Err(solo_ctaphid::Error::Timeout)
+            }
+
             fn send_recv(&self, _cmd: u8, _data: &[u8]) -> solo_ctaphid::Result<Vec<u8>> {
                 self.waiting.send(()).unwrap();
                 self.release.lock().unwrap().recv().unwrap();
