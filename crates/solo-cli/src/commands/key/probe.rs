@@ -174,11 +174,11 @@ pub fn cmd_sign_file(
     // The hash line is data in text mode. In JSON mode the hash is in the object.
     let hash_line = format!("{}  {}", hex::encode(&file_hash), filename.display());
     if json {
-        writeln!(err, "{hash_line}")?;
+        let _ = writeln!(err, "{hash_line}");
     } else {
         outln!(out, "{hash_line}");
     }
-    writeln!(err, "Please press the button on your Solo key")?;
+    let _ = writeln!(err, "Please press the button on your Solo key");
 
     // Build the CTAP2 getAssertion CBOR request map:
     //   0x01: rpId  (must be the same rp that made the credential)
@@ -285,14 +285,15 @@ fn check_ga_response(
         }
     };
 
+    // Progress lines ignore a failed stderr write. It must not lose the signature.
     // Save raw signature to {filename}.sig
     let sig_path = with_suffix(filename, ".sig");
-    writeln!(err, "Saving signature to {}", sig_path.display())?;
+    let _ = writeln!(err, "Saving signature to {}", sig_path.display());
     std::fs::write(&sig_path, &signature).map_err(io_with_path(&sig_path))?;
 
     // Save raw authData to {filename}.authdata
     let authdata_path = with_suffix(filename, ".authdata");
-    writeln!(err, "Saving authenticator data to {}", authdata_path.display())?;
+    let _ = writeln!(err, "Saving authenticator data to {}", authdata_path.display());
     std::fs::write(&authdata_path, auth_data).map_err(io_with_path(&authdata_path))?;
 
     // Print hex signature (or the JSON object) to stdout
@@ -481,6 +482,40 @@ mod tests {
 
         assert_eq!(std::fs::read(with_suffix(&path, ".sig")).unwrap(), vec![0xAA, 0xBB]);
         assert_eq!(std::fs::read(with_suffix(&path, ".authdata")).unwrap(), auth_data);
+    }
+
+    /// A stderr writer that always fails.
+    struct FailingWriter;
+    impl Write for FailingWriter {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+    }
+
+    /// A failed stderr write does not stop the files from being written.
+    #[test]
+    fn test_check_ga_response_ignores_stderr_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.bin");
+        std::fs::write(&path, b"test data\n").unwrap();
+        let auth_data = auth_data_for("example.com");
+        let mut out = Vec::new();
+        check_ga_response(
+            &ga_response(Some(&auth_data), Some(&[0xAA, 0xBB])),
+            "example.com",
+            &path,
+            &[0; 32],
+            false,
+            &mut out,
+            &mut FailingWriter,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(with_suffix(&path, ".sig")).unwrap(), vec![0xAA, 0xBB]);
+        assert_eq!(std::fs::read(with_suffix(&path, ".authdata")).unwrap(), auth_data);
+        assert_eq!(out, b"aabb\n");
     }
 
     #[test]
