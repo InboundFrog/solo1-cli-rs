@@ -171,8 +171,6 @@ pub fn cmd_verify(hid: &impl HidDevice, json: bool, mut out: impl std::io::Write
     let signature_valid = attestation_signature_valid(&att, &client_data_hash);
 
     let fingerprint = sha256_hex(cert_der);
-    let spki_fingerprint =
-        solo1::crypto::extract_spki_fingerprint(cert_der).unwrap_or_else(|_| "(could not extract)".into());
 
     let result = check_attestation_fingerprint(cert_der);
 
@@ -201,7 +199,6 @@ pub fn cmd_verify(hid: &impl HidDevice, json: bool, mut out: impl std::io::Write
                 device_type: device_type.to_string(),
                 device_name,
                 fingerprint,
-                spki_fingerprint,
                 cert_expired,
                 signature_valid,
             },
@@ -210,7 +207,6 @@ pub fn cmd_verify(hid: &impl HidDevice, json: bool, mut out: impl std::io::Write
     }
 
     outln!(out, "Attestation certificate SHA-256: {fingerprint}");
-    outln!(out, "Attestation certificate SPKI:    {spki_fingerprint}");
     if cert_expired {
         outln!(
             out,
@@ -526,11 +522,10 @@ mod tests {
         let (r, out) = verify_output(false, false);
         assert!(r.is_err());
         let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines.len(), 3, "{out}");
+        assert_eq!(lines.len(), 2, "{out}");
         assert!(lines[0].starts_with("Attestation certificate SHA-256: "));
-        assert!(lines[1].starts_with("Attestation certificate SPKI:    "));
         assert_eq!(
-            lines[2],
+            lines[1],
             "FAILED: Could not verify device authenticity. Certificate fingerprint not recognised."
         );
     }
@@ -541,11 +536,11 @@ mod tests {
         assert!(r.is_err());
         assert!(
             out.lines()
-                .nth(2)
+                .nth(1)
                 .unwrap()
                 .starts_with("FAILED: Attestation signature is invalid.")
         );
-        assert_eq!(out.lines().count(), 3, "{out}");
+        assert_eq!(out.lines().count(), 2, "{out}");
     }
 
     #[test]
@@ -556,7 +551,8 @@ mod tests {
         assert_eq!(v["device_type"], "unknown");
         assert_eq!(v["signature_valid"], true);
         assert_eq!(v["cert_expired"], false);
-        assert!(v["fingerprint"].is_string() && v["spki_fingerprint"].is_string());
+        assert!(v["fingerprint"].is_string());
+        assert!(v.get("spki_fingerprint").is_none());
         assert!(v.get("device_name").is_none_or(serde_json::Value::is_null));
 
         let (_, out) = verify_output(true, true);
@@ -578,7 +574,7 @@ mod tests {
         assert!(cmd_verify(&device, false, &mut out).is_err());
         let out = String::from_utf8(out).unwrap();
         assert_eq!(
-            out.lines().nth(2),
+            out.lines().nth(1),
             Some(
                 "WARNING: Attestation certificate has expired. The device may still be genuine but the certificate is no longer valid."
             ),

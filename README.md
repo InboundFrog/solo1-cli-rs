@@ -403,36 +403,11 @@ Of the `program aux` commands, only `bootloader-version` prints to stdout.
 
 ---
 
-## Key verification and SPKI fingerprints
+## Key verification
 
-`solo key verify` checks the key by making a FIDO2 credential. It then compares the
-attestation certificate with known fingerprints. It computes two kinds of fingerprint:
-
-- **Full-DER fingerprint** — SHA-256 of the complete certificate DER bytes. It changes
-  when the certificate is reissued.
-- **SPKI fingerprint** — SHA-256 of the `SubjectPublicKeyInfo` structure only. It stays
-  the same when the certificate is renewed, if the key is the same. It is meant for
-  certificate pinning in the future.
-
-### Known SPKI fingerprints
-
-| Device type          | SPKI fingerprint (SHA-256)                                                      |
-|----------------------|---------------------------------------------------------------------------------|
-| Solo Tap             | `6b50560fef4c768b6e9a7a7749415a7c01d39842be3e4f7b8e859ba2a4be7049`              |
-| Solo 1               | not yet collected                                                               |
-| Solo Mu              | not yet collected                                                               |
-| Solo ≤v3.0.0         | not yet collected                                                               |
-| Solo Hacker          | `ac2fb933d680b1f427be5f197856c0ef827b8987d3b5d9546d8030ad8b8e8ac5`              |
-| Emulation/simulation | not yet collected                                                               |
-
-The Solo Hacker value is for the default certificate in the source. A hacker build
-with its own `--attestation-cert` has a different value.
-
-To get a missing value, run `solo key verify --json` with a real key. Read the
-`spki_fingerprint` field in the output. If you have one of these devices, please send
-us the value by opening an issue at
-<https://github.com/InboundFrog/solo1-cli-rs/issues>.
-
-Verification works without the SPKI fingerprints. Today the tool identifies devices by
-the full-DER fingerprints. The SPKI values are kept for a future pinning mode. That mode
-will accept a renewed certificate without a tool update.
+`solo key verify` checks the key by making a FIDO2 credential. It checks the attestation
+signature, then compares the SHA-256 of the full attestation certificate (DER bytes) with
+the known fingerprints. This covers every certificate in the solokeys/solo1 tags. The
+Solo Tap and Solo Mu certificates are made by the firmware from the Solo 1 certificate,
+so the tool can only tell them apart by this full fingerprint. They share one public key
+with Solo 1 and Solo <= v3.0.0.

@@ -92,6 +92,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** the `--udp` flags of `key` and `program` and the `--entropy` option of `genkey`. They were accepted but
   ignored. (#106)
+- **Breaking:** `solo key verify` no longer prints the SPKI fingerprint, and its JSON output no longer has
+  `spki_fingerprint`. The SPKI value cannot tell Solo models apart, and the full-DER fingerprint already identifies
+  every known certificate. (#172)
 
 ### Fixed
 
