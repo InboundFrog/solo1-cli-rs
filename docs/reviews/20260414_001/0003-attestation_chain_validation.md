@@ -80,6 +80,10 @@ pub fn check_attestation_spki(cert_der: &[u8]) -> AttestationResult {
 Add `x509-cert = "0.2"` and `der = "0.7"` to `Cargo.toml`. The SPKI fingerprint constants
 must be re-derived from the existing certificate DER test fixtures.
 
+> **Note (#172):** SPKI pinning was dropped and the SPKI code removed. The Solo 1, Solo <= v3.0.0,
+> Solo Tap and Solo Mu certificates share one public key, so an SPKI value cannot tell the models
+> apart, and the full-DER fingerprints already cover every known certificate.
+
 ### 2. Add notBefore / notAfter validation
 
 After parsing the certificate, check the validity window:

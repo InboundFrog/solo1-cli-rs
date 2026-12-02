@@ -163,56 +163,8 @@ pub fn check_attestation_fingerprint(cert_der: &[u8]) -> AttestationResult {
 }
 
 // ---------------------------------------------------------------------------
-// SPKI fingerprint constants
-// ---------------------------------------------------------------------------
-//
-// An SPKI fingerprint is `sha256_hex` of the DER bytes of the certificate's
-// `SubjectPublicKeyInfo` (see `extract_spki_fingerprint`). A value is added
-// here only when it is known. Nothing in the workspace uses these values yet:
-// `check_attestation_fingerprint` compares the full-DER fingerprint.
-//
-// See docs/reviews/20260414_001/0003-attestation_chain_validation.md (TODO(0003)).
-
-/// Solo Tap.
-///
-/// Not checked: no Solo Tap certificate is in the repository, so this value
-/// cannot be recomputed here.
-pub const SOLO_TAP_SPKI_FINGERPRINT: &str = "6b50560fef4c768b6e9a7a7749415a7c01d39842be3e4f7b8e859ba2a4be7049";
-
-/// Solo Hacker: SPKI fingerprint of the default certificate
-/// `HACKER_ATTESTATION_CERT` in `firmware.rs`.
-///
-/// A test computes it from that certificate. A hacker build with its own `--attestation-cert` has a
-/// different value.
-pub const SOLO_HACKER_SPKI_FINGERPRINT: &str = "ac2fb933d680b1f427be5f197856c0ef827b8987d3b5d9546d8030ad8b8e8ac5";
-
-// ---------------------------------------------------------------------------
 // New certificate utility functions
 // ---------------------------------------------------------------------------
-
-/// Extract the SHA-256 fingerprint of the Subject Public Key Info (SPKI)
-/// from a DER-encoded X.509 certificate.
-///
-/// Unlike `sha256_hex(cert_der)` (which fingerprints the entire certificate),
-/// this function fingerprints only the `SubjectPublicKeyInfo` structure inside
-/// the `TBSCertificate`.  Two certificates for the same attestation key but with
-/// different validity dates or extensions will produce the **same** SPKI
-/// fingerprint and **different** full-DER fingerprints.
-///
-/// This is the building block for future SPKI pinning (see TODO(0003) above).
-///
-/// # Errors
-/// Returns [`Error::Crypto`] if `cert_der` is not a parseable X.509
-/// certificate, or its `SubjectPublicKeyInfo` cannot be re-encoded to DER.
-pub fn extract_spki_fingerprint(cert_der: &[u8]) -> Result<String> {
-    let cert = Certificate::from_der(cert_der).map_err(|e| Error::Crypto(format!("Certificate parse error: {e}")))?;
-    let spki_der = cert
-        .tbs_certificate()
-        .subject_public_key_info()
-        .to_der()
-        .map_err(|e| Error::Crypto(format!("SPKI encode error: {e}")))?;
-    Ok(sha256_hex(&spki_der))
-}
 
 /// Check whether the current system time falls within the certificate's
 /// `notBefore`..=`notAfter` validity window.
@@ -510,7 +462,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Helpers and tests for extract_spki_fingerprint / check_cert_validity
+    // Helpers and tests for check_cert_validity
     // -----------------------------------------------------------------------
 
     /// Generate a self-signed DER certificate with the given validity window,
@@ -528,51 +480,6 @@ mod tests {
         params.not_after = not_after;
         let cert = params.self_signed(&key_pair).expect("self_signed failed");
         (cert.der().to_vec(), key_pem)
-    }
-
-    /// Generate a self-signed DER certificate with a given validity window,
-    /// reusing a specific PEM-encoded key pair.
-    #[cfg(test)]
-    fn make_test_cert_from_key(
-        not_before: time::OffsetDateTime,
-        not_after: time::OffsetDateTime,
-        key_pem: &str,
-    ) -> Vec<u8> {
-        use rcgen::{CertificateParams, KeyPair};
-
-        let key_pair = KeyPair::from_pem(key_pem).expect("key load failed");
-        let mut params = CertificateParams::default();
-        params.not_before = not_before;
-        params.not_after = not_after;
-        let cert = params.self_signed(&key_pair).expect("self_signed failed");
-        cert.der().to_vec()
-    }
-
-    #[test]
-    fn extract_spki_fingerprint_is_stable() {
-        // Two certs with the SAME key but DIFFERENT validity windows should
-        // have the same SPKI fingerprint but different full-DER fingerprints.
-        let now = time::OffsetDateTime::now_utc();
-        let past = now - time::Duration::days(365);
-        let future = now + time::Duration::days(365);
-        let far_future = now + time::Duration::days(730);
-
-        let (der1, key_pem) = make_test_cert_with_key(past, future);
-        let der2 = make_test_cert_from_key(past - time::Duration::days(10), far_future, &key_pem);
-
-        let spki_fp1 = extract_spki_fingerprint(&der1).expect("spki extract failed");
-        let spki_fp2 = extract_spki_fingerprint(&der2).expect("spki extract failed");
-
-        // Same key → same SPKI fingerprint
-        assert_eq!(spki_fp1, spki_fp2, "SPKI fingerprint should be key-stable");
-
-        // Different validity window → different full-DER fingerprint
-        let der_fp1 = sha256_hex(&der1);
-        let der_fp2 = sha256_hex(&der2);
-        assert_ne!(
-            der_fp1, der_fp2,
-            "Full DER fingerprint should differ between re-issued certs"
-        );
     }
 
     #[test]
@@ -680,32 +587,9 @@ mod tests {
     }
 
     #[test]
-    fn hacker_spki_fingerprint_matches_hacker_cert() {
+    fn hacker_cert_matches_hacker_fingerprint() {
         use crate::firmware::HACKER_ATTESTATION_CERT;
-        // The cert is the one behind SOLO_HACKER_FINGERPRINT.
         assert_eq!(sha256_hex(HACKER_ATTESTATION_CERT), SOLO_HACKER_FINGERPRINT);
-        assert_eq!(
-            extract_spki_fingerprint(HACKER_ATTESTATION_CERT).expect("spki extract failed"),
-            SOLO_HACKER_SPKI_FINGERPRINT
-        );
-    }
-
-    #[test]
-    fn spki_fingerprint_differs_from_der_fingerprint() {
-        let now = time::OffsetDateTime::now_utc();
-        let (der, _) = make_test_cert_with_key(now - time::Duration::days(1), now + time::Duration::days(365));
-        let spki_fp = extract_spki_fingerprint(&der).expect("spki extract failed");
-        let der_fp = sha256_hex(&der);
-        assert_ne!(
-            spki_fp, der_fp,
-            "SPKI fingerprint must differ from full-DER fingerprint"
-        );
-    }
-
-    #[test]
-    fn extract_spki_fingerprint_rejects_garbage() {
-        let result = extract_spki_fingerprint(b"not a certificate at all");
-        assert!(result.is_err(), "Garbage input should return Err");
     }
 
     #[test]
