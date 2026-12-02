@@ -69,13 +69,7 @@ pub fn cmd_change_pin(hid: &impl HidDevice) -> Result<()> {
 
 /// Set PIN on an unpinned key (prompts for new PIN).
 ///
-/// Implements CTAP2 authenticatorClientPIN setPin (spec section 6.5.5.5):
-///   1. getKeyAgreement (subcommand 0x02) to get device's public key
-///   2. Generate ephemeral P-256 keypair
-///   3. ECDH + SHA-256 to derive shared secret
-///   4. AES-256-CBC encrypt padded PIN → newPinEnc
-///   5. HMAC-SHA-256(shared_secret, newPinEnc)[0..16] → pinUvAuthParam
-///   6. setPin (subcommand 0x03) with keyAgreement, pinUvAuthParam, newPinEnc
+/// The protocol is `ctap2::client_pin::set_pin`.
 ///
 /// # Errors
 /// Returns an error if a PIN prompt cannot be read, if the new PINs do not
@@ -88,25 +82,7 @@ pub fn cmd_set_pin(hid: &impl HidDevice) -> Result<()> {
     if !ctap2::pins_equal_nfc(&new_pin, &confirm_pin)? {
         return Err(SoloError::ProtocolError("PINs do not match".into()));
     }
-    ctap2::validate_new_pin(&new_pin)?;
-
-    let dev_pub_key = ctap2::get_key_agreement(hid)?;
-    let session = ctap2::ClientPinSession::new(&dev_pub_key)?;
-
-    let new_pin_enc = session.encrypt_pin(&new_pin)?;
-    let pin_uv_auth_param = session.authenticate(&new_pin_enc)?;
-
-    let set_pin_cbor = int_map([
-        (0x01, cbor_int(1)),                   // pinUvAuthProtocol = 1
-        (0x02, cbor_int(3)),                   // subCommand = setPin
-        (0x03, session.ephemeral_pub_key),     // keyAgreement
-        (0x04, cbor_bytes(pin_uv_auth_param)), // pinUvAuthParam
-        (0x05, cbor_bytes(new_pin_enc)),       // newPinEnc
-    ]);
-
-    // authenticatorClientPIN (0x06)
-    let set_pin_response = ctap2::ctap2_call(hid, 0x06, &set_pin_cbor)?;
-    ctap2::check_ctap_status(&set_pin_response, "setPIN")?;
+    ctap2::client_pin::set_pin(hid, &new_pin)?;
 
     outln!("PIN set successfully.");
     Ok(())
