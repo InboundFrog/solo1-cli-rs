@@ -401,6 +401,10 @@ impl crate::HidDevice for HidTransport {
     fn send(&self, cmd: u8, data: &[u8]) -> Result<()> {
         Self::send(self, cmd, data)
     }
+
+    fn recv_timeout(&self, cmd: u8, timeout: Duration) -> Result<Vec<u8>> {
+        self.recv_response(cmd, timeout)
+    }
 }
 
 #[cfg(test)]

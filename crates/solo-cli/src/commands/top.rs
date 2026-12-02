@@ -84,8 +84,7 @@ pub fn cmd_genkey(output: Option<&Path>, json: bool) -> Result<()> {
 /// write. Every error names `path` and keeps the `ErrorKind` of the original
 /// error.
 fn write_private_key(path: &Path, contents: &str) -> std::io::Result<()> {
-    write_private_key_inner(path, contents)
-        .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+    write_private_key_inner(path, contents).map_err(solo1::io_with_path(path))
 }
 
 /// Unix version of `write_private_key`.
@@ -424,8 +423,7 @@ pub fn cmd_mergehex(
         write_private_key(output, &text)?;
     } else {
         // Same `<path>: <error>` form as `write_private_key`.
-        std::fs::write(output, text.as_bytes())
-            .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", output.display())))?;
+        std::fs::write(output, text.as_bytes()).map_err(solo1::io_with_path(output))?;
     }
     outln!("Merged {} files into {}", inputs.len(), output.display());
     Ok(())
