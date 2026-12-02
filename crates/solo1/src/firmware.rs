@@ -1420,8 +1420,8 @@ mod tests {
         let key = dir.path().join("missing.key");
         let cert = dir.path().join("missing.der");
         for (result, path) in [
-            (merge_hex_text(&[&hex], None, None), &hex),
-            (merge_hex_text(&[], Some(&key), Some(&cert)), &key),
+            (merge_hex_text(&[&hex], None, None, false), &hex),
+            (merge_hex_text(&[], Some(&key), Some(&cert), false), &key),
         ] {
             let Err(Error::Io(e)) = result else {
                 panic!("expected Error::Io")
@@ -1430,7 +1430,7 @@ mod tests {
             assert!(e.to_string().starts_with(&format!("{}: ", path.display())), "{e}");
         }
         std::fs::write(&key, "00".repeat(32)).unwrap();
-        let Err(Error::Io(e)) = merge_hex_text(&[], Some(&key), Some(&cert)) else {
+        let Err(Error::Io(e)) = merge_hex_text(&[], Some(&key), Some(&cert), false) else {
             panic!("expected Error::Io")
         };
         assert!(e.to_string().starts_with(&format!("{}: ", cert.display())), "{e}");
