@@ -11,7 +11,7 @@ pub mod error;
 pub mod firmware;
 pub mod protocol;
 
-pub use error::{Error, Result};
+pub use error::{Error, Result, io_with_path};
 
 use std::time::Duration;
 

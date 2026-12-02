@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 use crate::bootloader::bootloader_cmd;
 use crate::crypto::{websafe_b64_decode, websafe_b64_encode};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, io_with_path};
 use crate::protocol::CMD_VERSION;
 use solo_ctaphid::HidDevice;
 
@@ -38,7 +38,7 @@ impl FirmwareJson {
     /// Returns an error if the file cannot be read, or its contents are not
     /// valid `FirmwareJson` JSON.
     pub fn from_file(path: &Path) -> Result<Self> {
-        let data = std::fs::read_to_string(path)?;
+        let data = std::fs::read_to_string(path).map_err(io_with_path(path))?;
         Ok(serde_json::from_str(&data)?)
     }
 
@@ -225,7 +225,7 @@ pub fn version_matches_constraint(version: &FirmwareVersion, constraint: &str) -
 /// Returns an error if the file cannot be read, or its Intel HEX content cannot
 /// be parsed (see [`parse_hex_string`]).
 pub fn parse_hex_file(path: &Path) -> Result<(u32, Vec<u8>)> {
-    let content = std::fs::read_to_string(path)?;
+    let content = std::fs::read_to_string(path).map_err(io_with_path(path))?;
     parse_hex_string(&content)
 }
 
@@ -668,13 +668,15 @@ pub fn merge_hex_text(
 
     // Read attestation key bytes (64 hex digits as text)
     let key_bytes: Zeroizing<Vec<u8>> = if let Some(key_path) = attestation_key {
-        parse_attestation_key(&Zeroizing::new(std::fs::read(key_path)?))?
+        parse_attestation_key(&Zeroizing::new(
+            std::fs::read(key_path).map_err(io_with_path(key_path))?,
+        ))?
     } else {
         Zeroizing::new(hex::decode(HACKER_ATTESTATION_KEY_HEX)?)
     };
 
     let cert_bytes: Vec<u8> = if let Some(cert_path) = attestation_cert {
-        let data = std::fs::read(cert_path)?;
+        let data = std::fs::read(cert_path).map_err(io_with_path(cert_path))?;
         if data.len() < 100 {
             return Err(Error::Firmware("Attestation certificate is invalid (too short)".into()));
         }
@@ -697,7 +699,7 @@ pub fn merge_hex_text(
     let mut image = FlashImage::default();
 
     for input_path in inputs {
-        let content = std::fs::read_to_string(input_path)?;
+        let content = std::fs::read_to_string(input_path).map_err(io_with_path(input_path))?;
         let records: Vec<Record> = ihex::Reader::new(&content)
             .collect::<std::result::Result<_, _>>()
             .map_err(|e| Error::Firmware(format!("HEX parse error in {}: {e:?}", input_path.display())))?;
@@ -806,7 +808,7 @@ pub const fn flash_addr(page: u32) -> u32 {
 /// parsed, contains no data, `app_end_page` is larger than [`FLASH_PAGES`], the
 /// computed signing region is empty, or an address computation overflows.
 pub fn firmware_bytes_to_sign_for_version(hex_path: &Path, app_end_page: u32) -> Result<Vec<u8>> {
-    let content = std::fs::read_to_string(hex_path)?;
+    let content = std::fs::read_to_string(hex_path).map_err(io_with_path(hex_path))?;
     let records: Vec<Record> = ihex::Reader::new(&content)
         .collect::<std::result::Result<_, _>>()
         .map_err(|e| Error::Firmware(format!("Intel HEX parse error: {e:?}")))?;
@@ -880,7 +882,7 @@ pub fn firmware_bytes_to_sign_for_version(hex_path: &Path, app_end_page: u32) ->
 /// Returns an error if the HEX file cannot be read.
 pub fn create_firmware_json_versioned(hex_path: &Path, sig_v1: &[u8], sig_v2: &[u8]) -> Result<FirmwareJson> {
     // Read the HEX file as text and base64-encode it, as the Python reference does.
-    let hex_text = std::fs::read_to_string(hex_path)?;
+    let hex_text = std::fs::read_to_string(hex_path).map_err(io_with_path(hex_path))?;
     let firmware_b64 = websafe_b64_encode(hex_text.as_bytes());
 
     let mut versions = BTreeMap::new();
@@ -1287,6 +1289,49 @@ mod tests {
         let last_page_end = (u32::try_from(MAX_IMAGE_PAGES).unwrap() << 8) - 1;
         assert!(img.write(last_page_end, &[1, 2]).is_err());
         assert_eq!(img.segments(), before);
+    }
+
+    /// A read error names the file and keeps its `ErrorKind`.
+    #[test]
+    fn merge_hex_text_read_errors_name_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let hex = dir.path().join("missing.hex");
+        let key = dir.path().join("missing.key");
+        let cert = dir.path().join("missing.der");
+        for (result, path) in [
+            (merge_hex_text(&[&hex], None, None), &hex),
+            (merge_hex_text(&[], Some(&key), Some(&cert)), &key),
+        ] {
+            let Err(Error::Io(e)) = result else {
+                panic!("expected Error::Io")
+            };
+            assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+            assert!(e.to_string().starts_with(&format!("{}: ", path.display())), "{e}");
+        }
+        std::fs::write(&key, "00".repeat(32)).unwrap();
+        let Err(Error::Io(e)) = merge_hex_text(&[], Some(&key), Some(&cert)) else {
+            panic!("expected Error::Io")
+        };
+        assert!(e.to_string().starts_with(&format!("{}: ", cert.display())), "{e}");
+    }
+
+    /// The other file readers name the file too.
+    #[test]
+    fn file_readers_name_the_missing_file() {
+        let p = Path::new("/nonexistent/solo-test.file");
+        let errors = [
+            FirmwareJson::from_file(p).map(drop),
+            parse_hex_file(p).map(drop),
+            firmware_bytes_to_sign_for_version(p, 20).map(drop),
+            create_firmware_json_versioned(p, &[], &[]).map(drop),
+        ];
+        for r in errors {
+            let Err(Error::Io(e)) = r else {
+                panic!("expected Error::Io")
+            };
+            assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+            assert!(e.to_string().starts_with("/nonexistent/solo-test.file: "), "{e}");
+        }
     }
 
     #[test]
