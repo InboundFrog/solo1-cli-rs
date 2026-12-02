@@ -108,11 +108,11 @@ fn public_key_pem_or_warn(cred: &RpCredential, rp_id: &str) -> Option<String> {
 ///      c. pinHashEnc = AES-256-CBC(shared_secret, IV=0, SHA-256(pin)[0..16])
 ///      d. getPINToken (subcommand 0x05) → decrypt response → pinToken (32 bytes)
 ///   2. enumerateRPsBegin (credMgmt 0x0A subcommand 0x02):
-///      pinUvAuthParam = HMAC-SHA-256(pinToken, [0x02])[0..16]
+///      pinUvAuthParam = `HMAC-SHA-256(pinToken, [0x02])[0..16]`
 ///      Response: {0x03: rp, 0x04: rpIdHash, 0x05: totalRPs}
 ///   3. enumerateRPsGetNextRP (subcommand 0x03) for the remaining RPs
 ///   4. For each RP, enumerateCredentialsBegin (subcommand 0x04):
-///      pinUvAuthParam = HMAC-SHA-256(pinToken, [0x04] || CBOR({0x01: rpIdHash}))[0..16]
+///      pinUvAuthParam = `HMAC-SHA-256(pinToken, [0x04] || CBOR({0x01: rpIdHash}))[0..16]`
 ///      Response: {0x06: user, 0x07: credentialId, 0x08: publicKey, 0x09: totalCredentials}
 ///   5. enumerateCredentialsGetNextCredential (subcommand 0x05) for the remaining credentials
 ///

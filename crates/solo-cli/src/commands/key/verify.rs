@@ -124,7 +124,7 @@ fn verification_outcome(signature_valid: bool, result: &solo1::crypto::Attestati
 /// Verify key authenticity via attestation certificate and signature.
 ///
 /// Sends a CTAP2 makeCredential (0x01) request via `CTAPHID_CBOR`, extracts the
-/// DER-encoded attestation certificate from attStmt.x5c[0], SHA-256 fingerprints
+/// DER-encoded attestation certificate from `attStmt.x5c[0]`, SHA-256 fingerprints
 /// it, and compares against known fingerprints in crypto.rs.
 ///
 /// The certificate fingerprint alone is not sufficient: a counterfeit device
