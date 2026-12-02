@@ -129,9 +129,9 @@ fn poll_sleep(poll_timeout_ms: u32) -> Duration {
 /// messages, for example a missing permission.
 ///
 /// # Errors
-/// Returns an error if the list is empty, if no device has the requested
-/// serial number, if several devices have it, or if there are several devices
-/// and no `serial`.
+/// Returns `DeviceNotFound` if the list is empty or no device has the
+/// requested serial number. Returns `Device` if several devices have it, or
+/// if there are several devices and no `serial`.
 fn select_device<T, E: std::fmt::Display>(
     candidates: Vec<(T, std::result::Result<String, E>)>,
     serial: Option<&str>,
@@ -149,7 +149,7 @@ fn select_device<T, E: std::fmt::Display>(
     let Some(wanted) = serial else {
         let mut it = candidates.into_iter();
         return match (it.next(), it.next()) {
-            (None, _) => Err(Error::Device(NONE.into())),
+            (None, _) => Err(Error::DeviceNotFound(NONE.into())),
             (Some((device, _)), None) => Ok(device),
             (Some(_), Some(_)) => Err(Error::Device(format!(
                 "{count} ST DFU devices found ({listed}). Use --serial <serial> to choose one."
@@ -164,8 +164,8 @@ fn select_device<T, E: std::fmt::Display>(
         (Some(_), Some(_)) => Err(Error::Device(format!(
             "More than one ST DFU device has the serial {wanted}"
         ))),
-        (None, _) if count == 0 => Err(Error::Device(NONE.into())),
-        (None, _) => Err(Error::Device(format!(
+        (None, _) if count == 0 => Err(Error::DeviceNotFound(NONE.into())),
+        (None, _) => Err(Error::DeviceNotFound(format!(
             "No ST DFU device with serial {wanted} (found: {listed})"
         ))),
     }
@@ -789,14 +789,15 @@ mod tests {
     #[test]
     fn test_select_device_by_count_without_serial() {
         let none: Vec<Cand> = vec![];
-        let msg = select_device(none, None).unwrap_err().to_string();
-        assert!(msg.contains("No ST DFU device found"), "{msg}");
+        let err = select_device(none, None).unwrap_err();
+        assert!(matches!(err, Error::DeviceNotFound(_)), "{err:?}");
+        assert!(err.to_string().contains("No ST DFU device found"), "{err}");
         assert_eq!(select_device(vec![named(7, "A")], None).unwrap(), 7);
         // One device whose serial cannot be read is still the only one.
         assert_eq!(select_device(vec![unreadable(7)], None).unwrap(), 7);
-        let msg = select_device(vec![named(1, "A"), unreadable(2)], None)
-            .unwrap_err()
-            .to_string();
+        let err = select_device(vec![named(1, "A"), unreadable(2)], None).unwrap_err();
+        assert!(matches!(err, Error::Device(_)), "{err:?}");
+        let msg = err.to_string();
         assert!(msg.contains("2 ST DFU devices") && msg.contains("--serial"), "{msg}");
         assert!(msg.contains('A') && msg.contains("unknown serial (no access)"), "{msg}");
     }
@@ -806,19 +807,21 @@ mod tests {
         assert_eq!(select_device(vec![named(1, "A"), named(2, "B")], Some("B")).unwrap(), 2);
         assert_eq!(select_device(vec![named(1, "A")], Some("A")).unwrap(), 1);
         // No match: an error, also when there is only one device.
-        let msg = select_device(vec![named(1, "A")], Some("B")).unwrap_err().to_string();
+        let err = select_device(vec![named(1, "A")], Some("B")).unwrap_err();
+        assert!(matches!(err, Error::DeviceNotFound(_)), "{err:?}");
+        let msg = err.to_string();
         assert!(msg.contains("serial B") && msg.contains('A'), "{msg}");
         // A device whose serial cannot be read never matches, and its error is shown.
         let msg = select_device(vec![unreadable(1)], Some("A")).unwrap_err().to_string();
         assert!(msg.contains("unknown serial (no access)"), "{msg}");
         let none: Vec<Cand> = vec![];
-        let msg = select_device(none, Some("A")).unwrap_err().to_string();
-        assert!(msg.contains("No ST DFU device found"), "{msg}");
+        let err = select_device(none, Some("A")).unwrap_err();
+        assert!(matches!(err, Error::DeviceNotFound(_)), "{err:?}");
+        assert!(err.to_string().contains("No ST DFU device found"), "{err}");
         // The same serial twice is not unique.
-        let msg = select_device(vec![named(1, "A"), named(2, "A")], Some("A"))
-            .unwrap_err()
-            .to_string();
-        assert!(msg.contains("More than one"), "{msg}");
+        let err = select_device(vec![named(1, "A"), named(2, "A")], Some("A")).unwrap_err();
+        assert!(matches!(err, Error::Device(_)), "{err:?}");
+        assert!(err.to_string().contains("More than one"), "{err}");
     }
 
     #[test]
