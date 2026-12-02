@@ -264,7 +264,6 @@ mod tests {
             "Flash readback differs from the firmware at address 0x08000803: wrote 0x01, read 0x00".into(),
         ));
         let shown = format!("Error: {e}");
-        println!("{shown}");
         assert_eq!(shown.matches("error").count(), 1, "{shown}");
         assert!(shown.contains("0x08000803"), "{shown}");
         assert!(shown.contains("Run `solo program dfu` again"), "{shown}");
