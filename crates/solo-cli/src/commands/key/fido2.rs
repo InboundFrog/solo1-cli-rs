@@ -807,8 +807,12 @@ mod tests {
 
     #[test]
     fn test_finish_challenge_response_text_and_json() {
-        let secret = [7u8; 32];
-        let plain: Vec<u8> = (0u8..32).collect();
+        use rand::TryRng;
+
+        let secret: [u8; 32] = rand::random();
+        let mut plain: Vec<u8> = vec![0u8; 32];
+        rand::rng().try_fill_bytes(&mut plain);
+
         let pairs = assertion_pairs(&secret, &plain);
         let hex = hex::encode(&plain);
 
