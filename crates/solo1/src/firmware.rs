@@ -162,14 +162,14 @@ impl FirmwareVersion {
         Self { major, minor, patch }
     }
 
-    /// Parse a version string of the form `major.minor.patch` (an optional
+    /// Parse a version string of the form `major.minor.patch` (one optional
     /// leading `v` is stripped).
     ///
     /// # Errors
     /// Returns [`Error::Firmware`] if the string does not have exactly
     /// three dot-separated components, or any component is not a valid `u32`.
     pub fn parse(s: &str) -> Result<Self> {
-        let mut parts = s.trim_start_matches('v').split('.');
+        let mut parts = s.strip_prefix('v').unwrap_or(s).split('.');
         let (Some(major), Some(minor), Some(patch), None) = (parts.next(), parts.next(), parts.next(), parts.next())
         else {
             return Err(Error::Firmware(format!("Invalid version string: {s}")));
@@ -968,15 +968,12 @@ mod tests {
     #[test]
     fn test_firmware_version_parse_rejects_bad_input() {
         for bad in [
-            "", "1.2", "1.2.3.4", "1..3", "a.2.3", "1.b.3", "1.2.c", "1.2.-3", "1.2.3 ",
+            "", "1.2", "1.2.3.4", "1..3", "a.2.3", "1.b.3", "1.2.c", "1.2.-3", "1.2.3 ", "vv1.2.3", "vvv4.1.5",
         ] {
             assert!(FirmwareVersion::parse(bad).is_err(), "{bad:?} should be rejected");
         }
-        // Every leading `v` is stripped.
-        assert_eq!(
-            FirmwareVersion::parse("vv1.2.3").unwrap(),
-            FirmwareVersion::new(1, 2, 3)
-        );
+        assert_eq!(FirmwareVersion::parse("v4.1.5").unwrap(), FirmwareVersion::new(4, 1, 5));
+        assert_eq!(FirmwareVersion::parse("4.1.5").unwrap(), FirmwareVersion::new(4, 1, 5));
     }
 
     #[test]
