@@ -8,7 +8,7 @@ license = "MIT"
 
 [workspace.dependencies]
 # Workspace crates
-solo-ctap2 = { path = "crates/solo-ctap2" }
+ctap2 = { path = "crates/ctap2" }
 solo-ctaphid = { path = "crates/solo-ctaphid" }
 solo1 = { path = "crates/solo1" }
 solo2 = { path = "crates/solo2" }

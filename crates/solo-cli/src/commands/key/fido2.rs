@@ -1,11 +1,11 @@
 use super::common::with_host_hint;
 use crate::error::{Result, SoloError};
 use crate::output::{MakeCredentialOutput, write_json};
+use ctap2::authdata::{AuthenticatorData, FLAG_AT, FLAG_ED};
+use ctap2::cbor::{cbor_bytes, cbor_text, expect_map, find_int_key, find_text_key, int_map};
+use ctap2::{aes256_cbc_decrypt, aes256_cbc_encrypt, ecdh_shared_secret, parse_cbor_map_response};
 use p256::elliptic_curve::Generate;
 use sha2::{Digest, Sha256};
-use solo_ctap2::authdata::{AuthenticatorData, FLAG_AT, FLAG_ED};
-use solo_ctap2::cbor::{cbor_bytes, cbor_text, expect_map, find_int_key, find_text_key, int_map};
-use solo_ctap2::{aes256_cbc_decrypt, aes256_cbc_encrypt, ecdh_shared_secret, parse_cbor_map_response};
 use solo_ctaphid::HidDevice;
 use std::io::Write;
 use std::path::Path;
@@ -58,11 +58,11 @@ pub fn cmd_make_credential(
 
     // If a PIN is set, get a PIN token and compute pinUvAuthParam.
     // The PIN prompt comes first. The touch prompt prints after the PIN entry.
-    let pin_uv_auth = solo_ctap2::maybe_pin_uv_auth(hid, &client_data_hash, crate::commands::key::common::prompt_pin)?;
+    let pin_uv_auth = ctap2::maybe_pin_uv_auth(hid, &client_data_hash, crate::commands::key::common::prompt_pin)?;
 
     // Build the makeCredential request. Add the extensions {"hmac-secret": true}
     // (0x06) and the options {"rk": true} (0x07) to the shared request.
-    let cbor_request = solo_ctap2::build_make_credential(
+    let cbor_request = ctap2::build_make_credential(
         host,
         user,
         &client_data_hash,
@@ -78,7 +78,7 @@ pub fn cmd_make_credential(
     }
 
     // CTAP2 makeCredential (0x01)
-    let response = solo_ctap2::ctap2_call(hid, 0x01, &cbor_request)?;
+    let response = ctap2::ctap2_call(hid, 0x01, &cbor_request)?;
     finish_make_credential(&response, host, json, public_key_out, out)
 }
 
@@ -130,7 +130,7 @@ fn read_make_credential(response: &[u8], host: &str, want_key: bool) -> Result<M
             public_key_pem: None,
         });
     }
-    match solo_ctap2::cose_key_pem_from_trailing(parsed.trailing) {
+    match ctap2::cose_key_pem_from_trailing(parsed.trailing) {
         Ok(pem) => Ok(MakeCredentialOutput {
             credential_id,
             public_key_pem: Some(pem),
@@ -138,9 +138,7 @@ fn read_make_credential(response: &[u8], host: &str, want_key: bool) -> Result<M
         Err(e) => {
             // Use the inner text, so the message has only one "Malformed response" prefix.
             let detail = match e {
-                solo_ctap2::Error::MalformedResponse(m)
-                | solo_ctap2::Error::Protocol(m)
-                | solo_ctap2::Error::Crypto(m) => m,
+                ctap2::Error::MalformedResponse(m) | ctap2::Error::Protocol(m) | ctap2::Error::Crypto(m) => m,
                 other => other.to_string(),
             };
             Err(SoloError::MalformedResponse(format!(
@@ -237,7 +235,7 @@ fn prepare_hmac_secret_input_with_scalar(
     let salt_enc = aes256_cbc_encrypt(&shared_secret, &salt)?;
 
     // saltAuth = HMAC-SHA-256(shared_secret, saltEnc)[0..16]
-    let salt_auth = solo_ctap2::pin_uv_auth(shared_secret.as_slice(), &salt_enc)?;
+    let salt_auth = ctap2::pin_uv_auth(shared_secret.as_slice(), &salt_enc)?;
 
     // hmac-secret extension input: {1: keyAgreement, 2: saltEnc, 3: saltAuth}
     let hmac_secret_ext = int_map([
@@ -279,7 +277,7 @@ pub fn cmd_challenge_response(
     let cred_id_bytes = credential_id.to_vec();
 
     // ── Steps 1–6: getKeyAgreement → prepare hmac-secret extension input ─────
-    let dev_pub_key = solo_ctap2::get_key_agreement(hid)?;
+    let dev_pub_key = ctap2::get_key_agreement(hid)?;
     let (hmac_secret_ext, shared_secret) = prepare_hmac_secret_input(&dev_pub_key, challenge)?;
 
     // ── Step 7: Build and send getAssertion request ───────────────────────────
@@ -307,7 +305,7 @@ pub fn cmd_challenge_response(
     crate::errln!("Touch your authenticator to generate a response...");
 
     // CTAP2 getAssertion (0x02)
-    let ga_response = solo_ctap2::ctap2_call(hid, 0x02, &get_assertion_cbor)?;
+    let ga_response = ctap2::ctap2_call(hid, 0x02, &get_assertion_cbor)?;
 
     // ── Step 8: Parse authData from getAssertion response ────────────────────
     let ga_pairs = parse_cbor_map_response(&ga_response, "getAssertion").map_err(|e| with_host_hint(e.into(), host))?;
@@ -400,7 +398,7 @@ mod tests {
     )]
     use super::*;
     use ciborium::value::Value;
-    use solo_ctap2::cose_to_public_key;
+    use ctap2::cose_to_public_key;
 
     /// Build a COSE key map (integer-keyed) from a `p256::PublicKey`.
     fn cose_pairs_from_pub(pub_key: &p256::PublicKey) -> Vec<(Value, Value)> {

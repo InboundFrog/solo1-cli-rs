@@ -2,7 +2,7 @@
 //! bootloader and ST DFU, firmware files, and attestation checks.
 //!
 //! Solo 1 is built on an STM32L432. Generic CTAP2 operations live in
-//! `solo-ctap2`; this crate only holds what is specific to Solo 1.
+//! `ctap2`; this crate only holds what is specific to Solo 1.
 
 pub mod bootloader;
 pub mod crypto;
