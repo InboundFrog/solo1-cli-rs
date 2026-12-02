@@ -6,7 +6,6 @@ use solo_cli::device::{Key, Model};
 use solo_cli::errln;
 use solo_cli::error;
 use solo_cli::outln;
-use solo_cli::output;
 
 fn main() {
     let cli = Cli::parse();
@@ -218,11 +217,7 @@ fn run_key_command(
         KeyCommands::Rng { command } => match command {
             RngCommands::Hexbytes { num } => {
                 let hex = key::cmd_rng_hexbytes(hid, num)?;
-                if json {
-                    output::print_json(&output::RngOutput { bytes: hex })?;
-                } else {
-                    outln!("{hex}");
-                }
+                key::write_rng_hex(hex, json, out)?;
             }
             RngCommands::Raw => {
                 key::cmd_rng_raw(hid)?;
