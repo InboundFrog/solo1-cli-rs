@@ -76,6 +76,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   already written, and tells the user to unplug the key, plug it in again and run `solo key version`. (#137)
 - `solo key ping --json` now prints one compact JSON object per line (JSON Lines), one line for each ping, in place of
   pretty-printed objects that span several lines. (#139)
+- The README and `solo key sign-file --help` now say that `sign-file` is not the `sign-file` of the Python tool. The
+  Python tool uses the vendor command `0x50`, which no released Solo 1 firmware has, so it fails on a released firmware
+  (read in the source, not tried on a key). This tool does not support `0x50`, and its signatures are over the
+  authenticator data and the SHA-256 hash of the file, so a `.sig` file from one tool cannot be checked as if it came
+  from the other. (#190)
 
 ### Removed
 

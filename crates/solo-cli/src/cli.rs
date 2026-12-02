@@ -261,6 +261,8 @@ pub enum KeyCommands {
     },
 
     /// Sign a file with a resident credential
+    ///
+    /// Not compatible with `sign-file` of the Python tool, see the README
     SignFile {
         #[arg(help = CREDENTIAL_ID_HELP, value_parser = parse_credential_id)]
         credential_id: CredentialId,
