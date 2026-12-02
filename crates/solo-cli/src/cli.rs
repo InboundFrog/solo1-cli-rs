@@ -531,4 +531,9 @@ mod tests {
         assert_eq!(serial(&["solo", "key", "--serial", "x", "version"]), want);
         assert_eq!(serial(&["solo", "key", "version", "--serial", "x"]), want);
     }
+
+    #[test]
+    fn command_definition_is_valid() {
+        <Cli as clap::CommandFactory>::command().debug_assert();
+    }
 }
