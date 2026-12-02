@@ -63,8 +63,12 @@ pub mod mock {
     /// Responses are queued when the mock is created. `send_recv` returns them
     /// in order. When the queue is empty, `send_recv` returns
     /// `Err(Error::Timeout)`. `send` always succeeds.
+    ///
+    /// Every `send_recv` and `send` call is recorded in `requests` as the
+    /// command byte and the data, in order, so tests can check what was sent.
     pub struct MockDevice {
         pub responses: RefCell<VecDeque<crate::Result<Vec<u8>>>>,
+        pub requests: RefCell<Vec<(u8, Vec<u8>)>>,
     }
 
     impl MockDevice {
@@ -72,6 +76,7 @@ pub mod mock {
         pub fn new(responses: Vec<crate::Result<Vec<u8>>>) -> Self {
             Self {
                 responses: RefCell::new(responses.into()),
+                requests: RefCell::new(Vec::new()),
             }
         }
     }
@@ -81,15 +86,34 @@ pub mod mock {
             Err(crate::Error::Timeout)
         }
 
-        fn send_recv(&self, _cmd: u8, _data: &[u8]) -> crate::Result<Vec<u8>> {
+        fn send_recv(&self, cmd: u8, data: &[u8]) -> crate::Result<Vec<u8>> {
+            self.requests.borrow_mut().push((cmd, data.to_vec()));
             self.responses
                 .borrow_mut()
                 .pop_front()
                 .unwrap_or(Err(crate::Error::Timeout))
         }
 
-        fn send(&self, _cmd: u8, _data: &[u8]) -> crate::Result<()> {
+        fn send(&self, cmd: u8, data: &[u8]) -> crate::Result<()> {
+            self.requests.borrow_mut().push((cmd, data.to_vec()));
             Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn records_every_request_in_order() {
+            let dev = MockDevice::new(vec![Ok(vec![0x00])]);
+            assert_eq!(dev.send_recv(0x10, &[1, 2]).ok(), Some(vec![0x00]));
+            assert!(dev.send(0x11, &[3]).is_ok());
+            assert!(dev.send_recv(0x12, &[]).is_err());
+            assert_eq!(
+                *dev.requests.borrow(),
+                [(0x10, vec![1, 2]), (0x11, vec![3]), (0x12, vec![])]
+            );
         }
     }
 }
