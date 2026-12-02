@@ -365,9 +365,16 @@ output.
 - The bootloader enforces **anti-rollback protection**. You cannot install a firmware version
   older than the one on the key.
 - If you run `key update` without `--firmware`, it downloads the latest release.
-- `mergehex`, `program bootloader`, `program dfu` and `key update` refuse firmware data outside the
-  flash, `0x08000000..0x08040000`. The error names the first and last address outside it. Nothing is
-  written. `--bypass-strict-flash-checks` turns the error into a warning and the command goes on.
+- `mergehex` and `program dfu` refuse firmware data outside the flash, `0x08000000..0x08040000`. The
+  error names the first and last address outside it. Nothing is written.
+  `--bypass-strict-flash-checks` turns the error into a warning and the command goes on.
+  `program bootloader` and `key update` check the area below instead, and ignore the option.
+- `program bootloader` and `key update` also check, before the first write, that all data lies in the area the
+  bootloader accepts for writes: `0x08005000` up to `0x08035FF8` (`0x080367F8` for bootloaders up to 2.5.3). The key
+  refuses other data or writes it to another address. An image that starts inside the area and runs past its end
+  is refused only after the first write has erased the application, which leaves the key in bootloader mode with
+  no application. This check also refuses every address whose top byte is not `0x08`.
+  `--bypass-strict-flash-checks` does not skip it.
 
 ---
 

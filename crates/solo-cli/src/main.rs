@@ -205,11 +205,10 @@ fn run_key_update(
     serial: Option<&str>,
     firmware: Option<&std::path::Path>,
     timeout: std::time::Duration,
-    bypass_strict_flash_checks: bool,
 ) -> error::Result<()> {
     key.require(Model::Solo1, "key update")?;
     let reopen = serial_for_reopen(serial, key.hid.info());
-    key::cmd_update(&key.hid, firmware, reopen, timeout, bypass_strict_flash_checks)?;
+    key::cmd_update(&key.hid, firmware, reopen, timeout)?;
     Ok(())
 }
 
@@ -306,8 +305,8 @@ fn run_key_command(
             sign_file_to_stdio(hid, &credential_id, &host, &filename, json)?;
         }
 
-        KeyCommands::Update { firmware, checks } => {
-            run_key_update(&key, serial, firmware.as_deref(), timeout, checks.bypass)?;
+        KeyCommands::Update { firmware, .. } => {
+            run_key_update(&key, serial, firmware.as_deref(), timeout)?;
         }
 
         KeyCommands::Credential { command } => match command {
@@ -339,10 +338,10 @@ fn run_key_command(
 
 fn run_program_command(serial: Option<&str>, cmd: ProgramCommands, timeout: std::time::Duration) -> error::Result<()> {
     match cmd {
-        ProgramCommands::Bootloader { firmware, checks } => {
+        ProgramCommands::Bootloader { firmware, .. } => {
             let hid = solo1::open(serial, timeout)?;
             let reopen = serial_for_reopen(serial, hid.info()).map(str::to_owned);
-            program::cmd_program_bootloader(hid, &firmware, reopen.as_deref(), timeout, checks.bypass)?;
+            program::cmd_program_bootloader(hid, &firmware, reopen.as_deref(), timeout)?;
         }
 
         ProgramCommands::Dfu { firmware, checks } => {

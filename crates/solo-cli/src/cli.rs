@@ -171,7 +171,7 @@ pub enum Commands {
 /// Flag of every command that writes firmware.
 #[derive(Args, Debug)]
 pub struct FlashChecks {
-    /// Go on when firmware data lies outside the flash (0x08000000..0x08040000). It prints a warning instead of an error
+    /// Go on when firmware data lies outside the flash (0x08000000..0x08040000). It prints a warning instead of an error. `program bootloader` and `key update` ignore it: the bootloader accepts only its application area (0x08005000 up to 0x08035FF8, or 0x080367F8 for bootloaders up to 2.5.3), and these commands always refuse other data before the first write
     #[arg(long = "bypass-strict-flash-checks")]
     pub bypass: bool,
 }
