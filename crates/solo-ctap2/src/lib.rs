@@ -109,11 +109,11 @@ pub fn aes256_cbc_encrypt(key: &[u8; 32], data: &[u8]) -> Result<Vec<u8>> {
 ///
 /// # Errors
 /// Returns [`Error::Crypto`] if `data` is empty or not a multiple of the 16-byte AES block size.
-pub fn aes256_cbc_decrypt(key: &[u8; 32], data: &[u8]) -> Result<Vec<u8>> {
+pub fn aes256_cbc_decrypt(key: &[u8; 32], data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
     let mut blocks = to_aes_blocks(data)?;
     Aes256CbcDec::new(key.into(), &CTAP2_AES_IV.into()).decrypt_blocks(&mut blocks);
-    Ok(from_aes_blocks(&blocks))
+    Ok(Zeroizing::new(from_aes_blocks(&blocks)))
 }
 
 fn to_aes_blocks(data: &[u8]) -> Result<Vec<aes::Block>> {
@@ -440,7 +440,7 @@ pub fn get_key_agreement(hid: &impl HidDevice) -> Result<p256::PublicKey> {
 /// Propagates transport, crypto, and parsing errors from the flow, and returns
 /// [`Error::MalformedResponse`] if the `pinTokenEnc` (0x02) field is missing from the
 /// response.
-pub fn get_pin_token(hid: &impl HidDevice, pin: &str) -> Result<Vec<u8>> {
+pub fn get_pin_token(hid: &impl HidDevice, pin: &str) -> Result<Zeroizing<Vec<u8>>> {
     let dev_pub_key = get_key_agreement(hid)?;
     let session = ClientPinSession::new(&dev_pub_key)?;
     let pin_hash_enc = session.encrypt_pin_hash(pin)?;
@@ -706,7 +706,7 @@ impl ClientPinSession {
     /// # Errors
     /// Returns [`Error::MalformedResponse`] if `pin_token_enc` is empty or not a multiple
     /// of 16 bytes, or [`Error::Crypto`] if decryption fails.
-    pub fn decrypt_pin_token(&self, pin_token_enc: &[u8]) -> Result<Vec<u8>> {
+    pub fn decrypt_pin_token(&self, pin_token_enc: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         if pin_token_enc.is_empty() || !pin_token_enc.len().is_multiple_of(16) {
             return Err(Error::MalformedResponse(format!(
                 "pinTokenEnc has unexpected length: {}",
@@ -865,7 +865,7 @@ mod tests {
         let dec = session.decrypt_pin_token(&enc).unwrap();
         let mut expected = [0u8; 64];
         expected[..composed.len()].copy_from_slice(composed.as_bytes());
-        assert_eq!(dec, expected);
+        assert_eq!(dec.as_slice(), expected);
         // 6 code points raw, 3 after NFC: the NFC length is what counts.
         assert!(session.encrypt_pin(&"e\u{301}".repeat(3)).is_err());
     }

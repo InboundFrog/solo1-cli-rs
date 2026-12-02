@@ -176,7 +176,7 @@ fn finish_make_credential(
 /// The authenticator encrypts the HMAC output with AES-256-CBC using the
 /// shared secret and a zero IV. `encrypted` must be 32 or 64 bytes (one or
 /// two HMAC-SHA-256 outputs). Returns the decrypted bytes.
-fn decrypt_hmac_secret(shared_secret: &[u8; 32], encrypted: &[u8]) -> Result<Vec<u8>> {
+fn decrypt_hmac_secret(shared_secret: &[u8; 32], encrypted: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     if encrypted.len() != 32 && encrypted.len() != 64 {
         return Err(SoloError::MalformedResponse(format!(
             "hmac-secret encrypted output has unexpected length: {}",
