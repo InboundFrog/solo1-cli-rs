@@ -1,4 +1,4 @@
-/// Minimal GitHub releases client used to download firmware.
+//! Minimal GitHub releases client used to download firmware.
 use std::io::Read;
 use std::time::Duration;
 
