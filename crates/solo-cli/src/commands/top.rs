@@ -1,4 +1,4 @@
-/// Top-level commands: version, genkey, sign, verify-file, mergehex, ls.
+//! Top-level commands: version, genkey, sign, verify-file, mergehex, ls.
 use std::io::Write;
 use std::path::{Path, PathBuf};
 

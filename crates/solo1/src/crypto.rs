@@ -63,13 +63,14 @@ pub fn generate_keypair() -> Result<(Zeroizing<String>, String)> {
     Ok((private_pem, public_pem))
 }
 
-/// Load a signing key from a PEM file path.
+/// Load a signing key from a PEM file path. Once read, the PEM text is held in
+/// memory that is wiped on drop (best effort).
 ///
 /// # Errors
 /// Returns an error if the file cannot be read, or its contents are not a valid
 /// PKCS#8 PEM-encoded P-256 signing key.
 pub fn load_signing_key(path: &Path) -> Result<SigningKey> {
-    let pem = std::fs::read_to_string(path)?;
+    let pem = Zeroizing::new(std::fs::read_to_string(path)?);
     SigningKey::from_pkcs8_pem(&pem).map_err(|e| Error::Crypto(format!("Failed to load key: {e}")))
 }
 
@@ -336,6 +337,29 @@ mod tests {
         clippy::cast_possible_truncation
     )]
     use super::*;
+
+    #[test]
+    fn load_signing_key_reads_generated_key() {
+        let (priv_pem, _) = generate_keypair().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("key.pem");
+        std::fs::write(&path, priv_pem.as_bytes()).unwrap();
+        let loaded = load_signing_key(&path).unwrap();
+        let expected = SigningKey::from_pkcs8_pem(&priv_pem).unwrap();
+        assert_eq!(loaded.to_bytes(), expected.to_bytes());
+    }
+
+    #[test]
+    fn load_signing_key_rejects_bad_pem_and_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("bad.pem");
+        std::fs::write(&bad, "not a pem").unwrap();
+        assert!(matches!(load_signing_key(&bad), Err(Error::Crypto(_))));
+        assert!(matches!(
+            load_signing_key(&dir.path().join("missing.pem")),
+            Err(Error::Io(_))
+        ));
+    }
 
     #[test]
     fn test_websafe_b64_roundtrip() {
