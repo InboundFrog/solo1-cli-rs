@@ -1,11 +1,8 @@
 use crate::commands::key::common;
 use crate::error::{Result, SoloError};
-use ctap2::cbor::{cbor_bytes, cbor_int, find_int_key, find_text_key, find_text_str, find_uint, int_map};
-use ctap2::{
-    check_ctap_status, ctap2_call, extract_cbor_text_responses, get_info_client_pin_set, parse_cbor_map_response,
-    parse_cbor_map_response_allow_empty, pin_uv_auth,
-};
-use solo_ctaphid::{CTAPHID_CBOR, HidDevice};
+use ctap2::credential_management::{RpCredential, delete_credential, enumerate_credentials_for_rp, enumerate_rps};
+use ctap2::{get_device_info, get_info_client_pin_set};
+use solo_ctaphid::HidDevice;
 
 /// Show device and credential-slot info using CTAP2 authenticatorGetInfo (0x04).
 ///
@@ -14,66 +11,19 @@ use solo_ctaphid::{CTAPHID_CBOR, HidDevice};
 /// CBOR map, or if printing JSON output fails.
 pub fn cmd_credential_info(hid: &impl HidDevice, json: bool, mut out: impl std::io::Write) -> Result<()> {
     use crate::output::{CredentialInfoOutput, write_json};
-    use ciborium::value::Value;
-    use std::collections::HashMap;
 
-    // CTAP2 getInfo
-    let cbor_get_info = vec![0x04u8];
-    let response = hid.send_recv(CTAPHID_CBOR, &cbor_get_info)?;
-
-    let pairs = parse_cbor_map_response(&response, "getInfo")?;
-
-    let versions: Vec<String> = if let Some(Value::Array(v)) = find_int_key(&pairs, 0x01) {
-        extract_cbor_text_responses(v)
-            .into_iter()
-            .map(std::string::ToString::to_string)
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let extensions: Vec<String> = if let Some(Value::Array(e)) = find_int_key(&pairs, 0x02) {
-        extract_cbor_text_responses(e)
-            .into_iter()
-            .map(std::string::ToString::to_string)
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let aaguid = if let Some(Value::Bytes(b)) = find_int_key(&pairs, 0x03) {
-        hex::encode(b)
-    } else {
-        String::new()
-    };
-
-    let mut options = HashMap::new();
-    if let Some(Value::Map(m)) = find_int_key(&pairs, 0x04) {
-        for (k, v) in m {
-            if let (Value::Text(name), Value::Bool(b)) = (k, v) {
-                options.insert(name.clone(), *b);
-            }
-        }
-    }
-
-    let max_msg_size = find_uint(&pairs, 0x05);
-
-    let mut pin_uv_auth_protocols = Vec::new();
-    if let Some(Value::Array(protos)) = find_int_key(&pairs, 0x06) {
-        for v in protos {
-            if let Value::Integer(i) = v
-                && let Ok(n) = (*i).try_into()
-            {
-                pin_uv_auth_protocols.push(n);
-            }
-        }
-    }
-
-    let max_credential_count_in_list = find_uint(&pairs, 0x07);
-
-    let max_credential_id_length = find_uint(&pairs, 0x08);
-
-    let remaining_discoverable_credentials = find_uint(&pairs, 0x0A);
+    let ctap2::DeviceInfo {
+        versions,
+        extensions,
+        aaguid,
+        options,
+        max_msg_size,
+        pin_uv_auth_protocols,
+        max_credential_count_in_list,
+        max_credential_id_length,
+        remaining_discoverable_credentials,
+    } = get_device_info(hid)?;
+    let aaguid = hex::encode(aaguid);
 
     if json {
         return write_json(
@@ -129,110 +79,6 @@ pub fn cmd_credential_info(hid: &impl HidDevice, json: bool, mut out: impl std::
     Ok(())
 }
 
-/// Send a credMgmt (0x0A) subcommand with a pinUvAuthParam.
-///
-/// The request is a CBOR map with these keys: subCommand (0x01),
-/// subCommandParams (0x02, optional), pinUvAuthProtocol (0x03) and
-/// pinUvAuthParam (0x04). The function sends it over HID.
-fn send_cred_mgmt(
-    hid: &impl HidDevice,
-    subcommand: u8,
-    params: Option<ciborium::value::Value>,
-    pin_uv: Vec<u8>,
-) -> Result<Vec<u8>> {
-    let mut entries: Vec<(i64, ciborium::value::Value)> = vec![
-        (0x01, cbor_int(i64::from(subcommand))), // subCommand
-    ];
-    if let Some(p) = params {
-        entries.push((0x02, p)); // subCommandParams
-    }
-    entries.push((0x03, cbor_int(1))); // pinUvAuthProtocol = 1
-    entries.push((0x04, cbor_bytes(pin_uv))); // pinUvAuthParam
-
-    let cm_cbor = int_map(entries);
-    Ok(ctap2_call(hid, 0x0A, &cm_cbor)?) // authenticatorCredentialManagement
-}
-
-/// Send a credMgmt (0x0A) subcommand with no authentication parameters.
-///
-/// Use it for the *`GetNext`* subcommands: 0x03 (enumerateRPsGetNextRP) and
-/// 0x05 (enumerateCredentialsGetNextCredential). They have no pinUvAuthParam.
-fn send_cred_mgmt_next(hid: &impl HidDevice, subcommand: u8) -> Result<Vec<u8>> {
-    let cm_cbor = int_map([(0x01i64, cbor_int(i64::from(subcommand)))]);
-    Ok(ctap2_call(hid, 0x0A, &cm_cbor)?) // authenticatorCredentialManagement
-}
-
-/// Send enumerateRPsBegin (subcommand 0x02), then enumerateRPsGetNextRP
-/// (subcommand 0x03) for each remaining RP.
-///
-/// Returns `(rp_id, rp_id_hash)` pairs for every relying party that has at
-/// least one resident credential.
-fn enumerate_rps(hid: &impl HidDevice, pin_token: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
-    use ciborium::value::Value;
-
-    // enumerateRPsBegin: pinUvAuthParam = HMAC-SHA-256(pinToken, [0x02])[0..16]
-    let rp_begin_auth = pin_uv_auth(pin_token, &[0x02u8])?;
-    let rp_begin_resp = send_cred_mgmt(hid, 0x02, None, rp_begin_auth)?;
-    let rp_begin_pairs = parse_cbor_map_response_allow_empty(&rp_begin_resp, "enumerateRPsBegin")?;
-
-    if rp_begin_pairs.is_empty() {
-        return Ok(vec![]);
-    }
-
-    // totalRPs (key 0x05). It can be missing when the device has only one RP.
-    let total_rps: usize = find_uint(&rp_begin_pairs, 0x05)
-        .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or(1);
-
-    let mut rp_responses: Vec<Vec<(Value, Value)>> = vec![rp_begin_pairs];
-    for _ in 1..total_rps {
-        let next_resp = send_cred_mgmt_next(hid, 0x03)?;
-        let next_pairs = parse_cbor_map_response_allow_empty(&next_resp, "enumerateRPsGetNextRP")?;
-        rp_responses.push(next_pairs);
-    }
-
-    let mut result = Vec::new();
-    for rp_pairs in rp_responses {
-        // rp map at key 0x03 — extract the "id" text field
-        let rp_id: String = find_int_key(&rp_pairs, 0x03)
-            .and_then(|v| {
-                if let Value::Map(m) = v {
-                    find_text_str(m, "id").map(str::to_string)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_else(|| "<unknown>".into());
-
-        // rpIdHash at key 0x04 (32 bytes)
-        let rp_id_hash: Vec<u8> = find_int_key(&rp_pairs, 0x04)
-            .and_then(|v| if let Value::Bytes(b) = v { Some(b.clone()) } else { None })
-            .ok_or_else(|| SoloError::MalformedResponse(format!("rpIdHash (0x04) missing for RP '{rp_id}'")))?;
-
-        if rp_id_hash.len() != 32 {
-            return Err(SoloError::MalformedResponse(format!(
-                "rpIdHash for '{}' is {} bytes, expected 32",
-                rp_id,
-                rp_id_hash.len()
-            )));
-        }
-
-        result.push((rp_id, rp_id_hash));
-    }
-
-    Ok(result)
-}
-
-/// One credential of a relying party, as read from the key.
-#[derive(Debug)]
-struct RpCredential {
-    user_name: String,
-    /// The raw credential ID bytes.
-    id: Vec<u8>,
-    /// The value at key 0x08 as the key sent it (a `COSE_Key`). `None` if the answer has no key 0x08.
-    public_key: Option<ciborium::value::Value>,
-}
-
 /// Convert the public key of a credential to PEM text for `credential ls`.
 ///
 /// The key is extra data. A key that cannot be converted gives a warning on stderr and
@@ -251,95 +97,6 @@ fn public_key_pem_or_warn(cred: &RpCredential, rp_id: &str) -> Option<String> {
             );
         })
         .ok()
-}
-
-/// Send enumerateCredentialsBegin (subcommand 0x04) for the given RP hash,
-/// then enumerateCredentialsGetNextCredential (subcommand 0x05) for each
-/// remaining credential.
-///
-/// Returns one [`RpCredential`] for each credential.
-///
-/// The request always uses PIN protocol 1 (see `send_cred_mgmt`).
-fn enumerate_credentials_for_rp(
-    hid: &impl HidDevice,
-    pin_token: &[u8],
-    rp_id_hash: &[u8],
-) -> Result<Vec<RpCredential>> {
-    use ciborium::value::Value;
-
-    // subCommandParams = CBOR({0x01: rpIdHash})
-    // pinUvAuthParam   = HMAC-SHA-256(pinToken, [0x04] || subCommandParamsCbor)[0..16]
-    let rk_begin_params = int_map([(0x01i64, cbor_bytes(rp_id_hash.to_vec()))]);
-    let mut rk_params_cbor: Vec<u8> = Vec::new();
-    ciborium::ser::into_writer(&rk_begin_params, &mut rk_params_cbor)?;
-
-    let mut rk_auth_msg = vec![0x04u8];
-    rk_auth_msg.extend_from_slice(&rk_params_cbor);
-    let rk_begin_auth = pin_uv_auth(pin_token, &rk_auth_msg)?;
-
-    let rk_begin_resp = send_cred_mgmt(hid, 0x04, Some(rk_begin_params), rk_begin_auth)?;
-    let rk_begin_pairs = parse_cbor_map_response_allow_empty(&rk_begin_resp, "enumerateCredentialsBegin")?;
-
-    if rk_begin_pairs.is_empty() {
-        return Ok(vec![]);
-    }
-
-    let total_creds: usize = find_uint(&rk_begin_pairs, 0x09)
-        .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or(1);
-
-    let mut cred_responses = vec![rk_begin_pairs];
-    for _ in 1..total_creds {
-        let next_resp = send_cred_mgmt_next(hid, 0x05)?;
-        let next_pairs = parse_cbor_map_response_allow_empty(&next_resp, "enumerateCredentialsGetNextCredential")?;
-        cred_responses.push(next_pairs);
-    }
-
-    let mut result = Vec::new();
-    for cred_pairs in cred_responses {
-        // The user map is at key 0x06. It has "name" or "displayName".
-        let username: String = find_int_key(&cred_pairs, 0x06)
-            .and_then(|v| {
-                if let Value::Map(m) = v {
-                    // prefer "name", fall back to "displayName", then "id" as hex
-                    let text_field = |key: &str| find_text_str(m, key).map(str::to_string);
-                    text_field("name")
-                        .or_else(|| text_field("displayName"))
-                        .or_else(|| match find_text_key(m, "id") {
-                            Some(Value::Text(t)) => Some(t.clone()),
-                            Some(Value::Bytes(b)) => Some(hex::encode(b)),
-                            _ => None,
-                        })
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_else(|| "<unknown>".into());
-
-        // credentialId: key 0x07 → descriptor map with "id" (bytes); keep the raw bytes.
-        // A key that sends no usable id gives an error: an empty id cannot be used
-        // with `credential rm` or `sign-file`.
-        let cred_id: Vec<u8> = match find_int_key(&cred_pairs, 0x07) {
-            Some(Value::Map(m)) => match find_text_key(m, "id") {
-                Some(Value::Bytes(b)) if !b.is_empty() => Some(b.clone()),
-                _ => None,
-            },
-            _ => None,
-        }
-        .ok_or_else(|| {
-            SoloError::MalformedResponse(format!(
-                "credentialId (0x07) missing, or without a non-empty byte-string id, for user '{username}'"
-            ))
-        })?;
-
-        result.push(RpCredential {
-            user_name: username,
-            id: cred_id,
-            public_key: find_int_key(&cred_pairs, 0x08).cloned(),
-        });
-    }
-
-    Ok(result)
 }
 
 /// List resident credentials via CTAP2 authenticatorCredentialManagement (0x0A).
@@ -395,8 +152,8 @@ fn list_credentials(hid: &impl HidDevice, pin_token: &[u8], json: bool, mut out:
 
     // ── Step 2: for each RP, enumerate credentials ───────────────────────
     let mut entries = Vec::new();
-    for (rp_id, rp_id_hash) in &rps {
-        let credentials = enumerate_credentials_for_rp(hid, pin_token, rp_id_hash)?;
+    for ctap2::credential_management::Rp { id: rp_id, id_hash } in &rps {
+        let credentials = enumerate_credentials_for_rp(hid, pin_token, id_hash)?;
         for cred in credentials {
             entries.push(CredentialEntry {
                 rp_id: rp_id.clone(),
@@ -467,11 +224,11 @@ pub fn cmd_credential_rm(
         let user = user.ok_or_else(|| SoloError::ProtocolError("user required when credential_id is absent".into()))?;
 
         let rps = enumerate_rps(hid, pin_token)?;
-        let matching_rp = rps.iter().find(|(rp_id, _)| rp_id == host);
-        let (_, rp_id_hash) =
+        let matching_rp = rps.iter().find(|rp| rp.id == host);
+        let ctap2::credential_management::Rp { id_hash, .. } =
             matching_rp.ok_or_else(|| SoloError::ProtocolError(format!("No credentials found for host '{host}'")))?;
 
-        let credentials = enumerate_credentials_for_rp(hid, pin_token, rp_id_hash)?;
+        let credentials = enumerate_credentials_for_rp(hid, pin_token, id_hash)?;
         let mut matches: Vec<Vec<u8>> = credentials
             .into_iter()
             .filter_map(|c| (c.user_name == user).then_some(c.id))
@@ -497,37 +254,7 @@ pub fn cmd_credential_rm(
     }
 
     // ── Step 1: deleteCredential (subcommand 0x06) ───────────────────────
-    // subCommandParams = CBOR({0x02: PublicKeyCredentialDescriptor})
-    // Key 0x01 (CM_subCommandRpId) holds the rpIdHash in enumerateCredentials.
-    // Key 0x02 (CM_subCommandCred) holds the credential descriptor in deleteCredential.
-    // PublicKeyCredentialDescriptor = {"type": "public-key", "id": <bytes>}
-    let cred_descriptor = ciborium::value::Value::Map(vec![
-        (
-            ciborium::value::Value::Text("type".into()),
-            ciborium::value::Value::Text("public-key".into()),
-        ),
-        (ciborium::value::Value::Text("id".into()), cbor_bytes(cred_id_bytes)),
-    ]);
-    let del_params = int_map([(0x02i64, cred_descriptor)]);
-    let mut del_params_cbor: Vec<u8> = Vec::new();
-    ciborium::ser::into_writer(&del_params, &mut del_params_cbor)?;
-
-    // pinUvAuthParam = HMAC-SHA-256(pinToken, [0x06] || subCommandParamsCbor)[0..16]
-    let mut del_auth_msg = vec![0x06u8];
-    del_auth_msg.extend_from_slice(&del_params_cbor);
-    let del_pin_uv_auth = pin_uv_auth(pin_token, &del_auth_msg)?;
-
-    // Send: authenticatorCredentialManagement CBOR =
-    //   {0x01: 6, 0x02: {0x02: {"type": "public-key", "id": cred_id_bytes}}, 0x03: 1, 0x04: pinUvAuthParam}
-    let del_cbor = int_map([
-        (0x01, cbor_int(6)),                 // subCommand = deleteCredential
-        (0x02, del_params),                  // subCommandParams
-        (0x03, cbor_int(1)),                 // pinUvAuthProtocol = 1
-        (0x04, cbor_bytes(del_pin_uv_auth)), // pinUvAuthParam
-    ]);
-    // authenticatorCredentialManagement (0x0A)
-    let del_resp = ctap2_call(hid, 0x0A, &del_cbor)?;
-    check_ctap_status(&del_resp, "deleteCredential")?;
+    delete_credential(hid, pin_token, cred_id_bytes)?;
 
     outln!("Credential deleted.");
     Ok(())
@@ -544,8 +271,7 @@ mod tests {
         clippy::as_conversions,
         clippy::cast_possible_truncation
     )]
-    use super::{enumerate_credentials_for_rp, list_credentials};
-    use crate::error::SoloError;
+    use super::{RpCredential, enumerate_credentials_for_rp, list_credentials};
     use base64::Engine as _;
     use ciborium::value::Value;
     use solo_ctaphid::mock::MockDevice;
@@ -573,57 +299,10 @@ mod tests {
         Value::Map(vec![(text("type"), text("public-key")), (text("id"), id)])
     }
 
-    fn enumerate(answer: Vec<u8>) -> crate::error::Result<Vec<super::RpCredential>> {
+    fn enumerate(answer: Vec<u8>) -> ctap2::Result<Vec<RpCredential>> {
         let pin_token: [u8; 32] = rand::random();
         let rp_id_hash: [u8; 32] = rand::random();
         enumerate_credentials_for_rp(&MockDevice::new(vec![Ok(answer)]), &pin_token, &rp_id_hash)
-    }
-
-    #[test]
-    fn enumerate_credentials_returns_id_and_name() {
-        let r = enumerate(answer(vec![
-            (0x06, user(Some("alice"))),
-            (0x07, descriptor(Value::Bytes(vec![9, 8]))),
-        ]))
-        .unwrap();
-        assert_eq!(r.len(), 1);
-        assert_eq!((r[0].user_name.as_str(), r[0].id.as_slice()), ("alice", &[9u8, 8][..]));
-        assert_eq!(r[0].public_key, None);
-    }
-
-    #[test]
-    fn enumerate_credentials_missing_credential_id_is_malformed() {
-        let r = enumerate(answer(vec![(0x06, user(Some("alice")))]));
-        let Err(SoloError::MalformedResponse(msg)) = r else {
-            panic!("expected MalformedResponse, got {r:?}")
-        };
-        assert!(msg.contains("alice"));
-    }
-
-    #[test]
-    fn enumerate_credentials_descriptor_without_id_is_malformed() {
-        let d = Value::Map(vec![(text("type"), text("public-key"))]);
-        let r = enumerate(answer(vec![(0x06, user(Some("alice"))), (0x07, d)]));
-        assert!(matches!(r, Err(SoloError::MalformedResponse(_))), "{r:?}");
-    }
-
-    #[test]
-    fn enumerate_credentials_wrong_type_credential_id_is_malformed() {
-        for bad in [text("abc"), Value::Integer(5.into())] {
-            let r = enumerate(answer(vec![(0x06, user(Some("alice"))), (0x07, descriptor(bad))]));
-            assert!(matches!(r, Err(SoloError::MalformedResponse(_))), "{r:?}");
-        }
-        let r = enumerate(answer(vec![(0x06, user(Some("alice"))), (0x07, text("not a map"))]));
-        assert!(matches!(r, Err(SoloError::MalformedResponse(_))), "{r:?}");
-    }
-
-    #[test]
-    fn enumerate_credentials_empty_credential_id_is_malformed() {
-        let r = enumerate(answer(vec![
-            (0x06, user(Some("alice"))),
-            (0x07, descriptor(Value::Bytes(vec![]))),
-        ]));
-        assert!(matches!(r, Err(SoloError::MalformedResponse(_))), "{r:?}");
     }
 
     fn cose_key(pub_key: &p256::PublicKey) -> Value {
@@ -689,20 +368,6 @@ mod tests {
         }
     }
 
-    /// The user `name` is optional, so a credential without it is still listed.
-    #[test]
-    fn enumerate_credentials_without_user_name_is_still_listed() {
-        let u = Value::Map(vec![]);
-        let r = enumerate(answer(vec![(0x06, u), (0x07, descriptor(Value::Bytes(vec![7])))])).unwrap();
-        assert_eq!(r[0].user_name, "<unknown>");
-        let r = enumerate(answer(vec![
-            (0x06, user(None)),
-            (0x07, descriptor(Value::Bytes(vec![7]))),
-        ]))
-        .unwrap();
-        assert_eq!(r[0].user_name, "0102");
-    }
-
     /// Credential IDs are displayed and accepted as standard base64, not hex.
     #[test]
     fn credential_id_decodes_from_base64() {
@@ -710,48 +375,6 @@ mod tests {
         let bytes = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
         assert_eq!(bytes.len(), 70); // Solo1 CredentialId is 70 bytes
         assert!(hex::decode(b64).is_err(), "credential ID is not valid hex");
-    }
-
-    /// deleteCredential subCommandParams must use key 0x02 (`CM_subCommandCred`)
-    /// for the credential descriptor, not key 0x01 (`CM_subCommandRpId`).
-    /// Key 0x01 with a map value causes the Solo1 firmware CBOR iterator to hang.
-    #[test]
-    fn delete_sub_command_params_uses_key_0x02() {
-        use ciborium::value::Value;
-        use ctap2::cbor::{cbor_bytes, int_map};
-
-        let cred_id_bytes = vec![0u8; 70];
-        let cred_descriptor = Value::Map(vec![
-            (Value::Text("type".into()), Value::Text("public-key".into())),
-            (Value::Text("id".into()), cbor_bytes(cred_id_bytes)),
-        ]);
-        let del_params = int_map([(0x02i64, cred_descriptor)]);
-
-        // Serialise and deserialise. Check that key 0x02 is present and 0x01 is not.
-        let mut buf = Vec::new();
-        ciborium::ser::into_writer(&del_params, &mut buf).unwrap();
-        let roundtrip: Value = ciborium::de::from_reader(buf.as_slice()).unwrap();
-
-        let Value::Map(pairs) = roundtrip else {
-            panic!("expected map")
-        };
-        assert_eq!(pairs.len(), 1);
-        assert_eq!(
-            pairs[0].0,
-            Value::Integer(2i64.into()),
-            "key must be 0x02 (CM_subCommandCred)"
-        );
-
-        // The value must be a descriptor map, not raw bytes.
-        let Value::Map(descriptor) = &pairs[0].1 else {
-            panic!("value must be a map (PublicKeyCredentialDescriptor), not raw bytes")
-        };
-        let keys: Vec<&str> = descriptor
-            .iter()
-            .filter_map(|(k, _)| if let Value::Text(s) = k { Some(s.as_str()) } else { None })
-            .collect();
-        assert!(keys.contains(&"type"), "descriptor must have 'type' field");
-        assert!(keys.contains(&"id"), "descriptor must have 'id' field");
     }
 
     /// A getInfo response: status 0, then a CBOR map.
