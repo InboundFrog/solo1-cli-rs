@@ -15,20 +15,14 @@ pub const RECONNECT_INTERVAL: Duration = Duration::from_millis(500);
 /// The init handshake in `open` has its own fixed 5 second limit.
 const RESTART_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// How long the retry loop runs before a failed try is shown at warn level.
-/// Until then the messages are debug records, so a key that is only a little
-/// slow to appear does not make a good run look like a problem.
-const WARN_AFTER: Duration = Duration::from_secs(5);
-
 /// Call `open` until it succeeds or `total` has passed.
 ///
 /// Sleeps `interval` after each failed attempt. Tries at least once. One
 /// attempt can run past `total` by however long that attempt takes.
 ///
-/// Each failed attempt that will be tried again is passed to `report` as text,
-/// with `Level::Debug` for the first `WARN_AFTER` and `Level::Warn` after that.
-/// A message is passed at warn level only once, however often it comes back.
-/// The error from the last attempt is not reported. It is returned.
+/// Each failed attempt that will be tried again is logged at debug level only, as
+/// `{what}: {error}`, because a key that is slow to come back is normal. The error from
+/// the last attempt is not logged. It is returned, so the caller shows it once.
 ///
 /// # Errors
 /// Returns the error of the last attempt when the time is up.
@@ -36,10 +30,10 @@ pub fn retry_open<T, E: std::fmt::Display>(
     interval: Duration,
     total: Duration,
     open: impl FnMut() -> std::result::Result<T, E>,
-    report: impl FnMut(&str, log::Level),
+    what: &str,
 ) -> std::result::Result<T, E> {
     let start = Instant::now();
-    retry_with_clock(|| start.elapsed(), std::thread::sleep, interval, total, open, report)
+    retry_with_clock(|| start.elapsed(), std::thread::sleep, interval, total, open, what)
 }
 
 /// `retry_open` with the clock and the sleep passed in, so tests need no real time.
@@ -49,9 +43,8 @@ fn retry_with_clock<T, E: std::fmt::Display>(
     interval: Duration,
     total: Duration,
     mut open: impl FnMut() -> std::result::Result<T, E>,
-    mut report: impl FnMut(&str, log::Level),
+    what: &str,
 ) -> std::result::Result<T, E> {
-    let mut warned: Vec<String> = Vec::new();
     loop {
         match open() {
             Ok(v) => return Ok(v),
@@ -60,13 +53,7 @@ fn retry_with_clock<T, E: std::fmt::Display>(
                 if now >= total {
                     return Err(e);
                 }
-                let message = e.to_string();
-                if now < WARN_AFTER {
-                    report(&message, log::Level::Debug);
-                } else if !warned.contains(&message) {
-                    report(&message, log::Level::Warn);
-                    warned.push(message);
-                }
+                log::debug!("{what}: {e}");
                 sleep(interval);
             }
         }
@@ -101,10 +88,7 @@ fn wait_for_restart(
     total: Duration,
     try_once: impl FnMut() -> Result<FirmwareVersion>,
 ) -> Result<FirmwareVersion> {
-    retry_open(interval, total, try_once, |msg, _| {
-        log::debug!("The key has not restarted yet: {msg}");
-    })
-    .map_err(|e| {
+    retry_open(interval, total, try_once, "The key has not restarted yet").map_err(|e| {
         SoloError::FirmwareError(format!(
             "The firmware was written and the bootloader accepted it, but the key did not answer \
              as a normal key within {} seconds. Unplug the key, plug it in again, and run \
@@ -239,18 +223,13 @@ mod tests {
         assert_eq!(calls, 3);
     }
 
-    use log::Level::{Debug, Warn};
     use std::cell::Cell;
 
     /// Run `retry_with_clock` on a fake clock. Each sleep is one second.
     /// `errors` is the error of each try; the run ends when they are used up.
-    fn run(
-        total_secs: u64,
-        errors: &[&'static str],
-    ) -> (Vec<(String, log::Level)>, i32, std::result::Result<(), &'static str>) {
+    fn run(total_secs: u64, errors: &[&'static str]) -> (i32, std::result::Result<(), &'static str>) {
         let now = Cell::new(Duration::ZERO);
         let mut errors = errors.iter();
-        let mut reports = Vec::new();
         let mut calls = 0;
         let result = retry_with_clock(
             || now.get(),
@@ -261,65 +240,23 @@ mod tests {
                 calls = i32::saturating_add(calls, 1);
                 errors.next().map_or(Ok(()), |e| Err(*e))
             },
-            |m, l| reports.push((m.to_owned(), l)),
+            "test",
         );
-        (reports, calls, result)
+        (calls, result)
     }
 
     #[test]
-    fn failed_tries_are_debug_until_warn_after() {
-        // Tries at 0..=4 s are quiet. The tries at 5 s and later are loud.
-        let errors = ["e0", "e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8"];
-        let (reports, ..) = run(100, &errors);
-        let levels: Vec<_> = reports.iter().map(|r| r.1).collect();
-        assert_eq!(levels, [Debug, Debug, Debug, Debug, Debug, Warn, Warn, Warn, Warn]);
-    }
-
-    #[test]
-    fn a_good_run_within_warn_after_prints_no_warning() {
-        let (reports, calls, _) = run(100, &["down", "down", "down"]);
-        assert_eq!(calls, 4);
-        assert!(reports.iter().all(|r| r.1 == Debug), "{reports:?}");
-    }
-
-    #[test]
-    fn warn_messages_that_alternate_are_printed_once_each() {
-        let errors = ["x"; 5]
-            .into_iter()
-            .chain(["A", "B", "A", "B", "A", "B", "C"])
-            .collect::<Vec<_>>();
-        let (reports, ..) = run(100, &errors);
-        let warns: Vec<_> = reports.iter().filter(|r| r.1 == Warn).map(|r| r.0.as_str()).collect();
-        assert_eq!(warns, ["A", "B", "C"]);
-    }
-
-    #[test]
-    fn the_last_error_is_returned_and_not_reported() {
+    fn the_last_error_is_returned() {
         // Tries run at 0 s, 1 s, 2 s and 3 s. The try at 3 s is the last.
-        let (reports, calls, result) = run(3, &["a", "b", "c", "d", "e"]);
+        let (calls, result) = run(3, &["a", "b", "c", "d", "e"]);
         assert_eq!(calls, 4);
         assert_eq!(result, Err("d"));
-        let texts: Vec<_> = reports.iter().map(|r| r.0.as_str()).collect();
-        assert_eq!(texts, ["a", "b", "c"]);
     }
 
     #[test]
     fn success_after_failures_returns_ok() {
-        let (_, calls, result) = run(100, &["a", "b"]);
+        let (calls, result) = run(100, &["a", "b"]);
         assert_eq!(calls, 3);
         assert_eq!(result, Ok(()));
-    }
-
-    #[test]
-    fn retry_open_immediate_success_reports_nothing() {
-        let mut reports: Vec<String> = Vec::new();
-        let r: std::result::Result<&str, &str> = retry_open(
-            TICK,
-            Duration::from_secs(5),
-            || Ok("up"),
-            |m, _| reports.push(m.to_owned()),
-        );
-        assert_eq!(r, Ok("up"));
-        assert_eq!(reports, Vec::<String>::new());
     }
 }
