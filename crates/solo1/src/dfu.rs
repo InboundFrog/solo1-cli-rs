@@ -599,6 +599,7 @@ impl<T: Transport> Dfu<T> {
 /// DFU programmer for STM32.
 pub struct DfuDevice {
     dfu: Dfu<UsbTransport>,
+    serial: String,
 }
 
 impl DfuDevice {
@@ -614,13 +615,26 @@ impl DfuDevice {
     /// cannot be selected, or the status cannot be read.
     pub fn open(serial: Option<&str>) -> Result<Self> {
         let handle = open_dfu_device(serial)?;
+        let serial = serial_label(
+            &handle
+                .device()
+                .device_descriptor()
+                .and_then(|desc| handle.read_serial_number_string_ascii(&desc)),
+        );
         handle.claim_interface(DFU_INTERFACE).map_err(Error::Usb)?;
         handle
             .set_alternate_setting(DFU_INTERFACE, DFU_ALT)
             .map_err(Error::Usb)?;
         let dfu = Dfu::new(UsbTransport { handle });
         dfu.init()?;
-        Ok(Self { dfu })
+        Ok(Self { dfu, serial })
+    }
+
+    /// The USB serial number of the opened device, or the reason it could not
+    /// be read. For messages only: do not compare it with a `--serial` value.
+    #[must_use]
+    pub fn serial_label(&self) -> &str {
+        &self.serial
     }
 
     /// Erase the flash and program a firmware binary at `address`.

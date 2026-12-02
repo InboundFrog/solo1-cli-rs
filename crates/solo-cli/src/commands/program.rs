@@ -150,6 +150,7 @@ pub fn cmd_program_dfu(firmware_hex: &Path, serial: Option<&str>) -> Result<()> 
 
     crate::errln!("Opening ST DFU device (VID=0x0483, PID=0xDF11)...");
     let dfu = DfuDevice::open(serial)?;
+    crate::errln!("Opened ST DFU device, serial: {}", dfu.serial_label());
 
     crate::errln!("Programming {} bytes via DFU...", firmware_bytes.len());
     let pb = ProgressBar::new(0);
