@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `solo mergehex`, `solo program bootloader`, `solo program dfu` and `solo key update` now refuse firmware data
+  outside the flash, `0x08000000..0x08040000`. The error names the first and the last address outside it. Nothing is
+  written. The new option `--bypass-strict-flash-checks` turns the error into a warning and the command goes on.
+  (#285, #329)
 - Initial Solo 2 support (not yet tested on hardware). `solo ls` lists Solo 1 and Solo 2 keys with a model column, and
   `solo key` opens either. CTAPHID and CTAP2 commands work on both, as do `version` and `rng`; Solo 1-only commands
   refuse to run on a Solo 2 instead of sending a vendor command code that means something else there.
