@@ -54,7 +54,7 @@ pub fn write_firmware(
 pub fn select_signature(hid: &impl HidDevice, fw: &FirmwareJson) -> Result<Vec<u8>> {
     let version = firmware::read_bootloader_version(hid);
     if let Some(v) = &version {
-        outln!("Bootloader version: {v}");
+        crate::errln!("Bootloader version: {v}");
     } else {
         crate::errln!("Could not read bootloader version; using default signature.");
     }
@@ -156,6 +156,7 @@ pub fn cmd_program_dfu(firmware_hex: &Path, serial: Option<&str>, bypass_strict_
 
     crate::errln!("Opening ST DFU device (VID=0x0483, PID=0xDF11)...");
     let dfu = DfuDevice::open(serial)?;
+    crate::errln!("Opened ST DFU device, serial: {}", dfu.serial_label());
 
     crate::errln!("Programming {} bytes via DFU...", firmware_bytes.len());
     let pb = ProgressBar::new(0);
@@ -199,6 +200,10 @@ mod tests {
     }
 
     impl HidDevice for DropFlag {
+        fn recv_timeout(&self, _cmd: u8, _timeout: std::time::Duration) -> solo_ctaphid::Result<Vec<u8>> {
+            Err(solo_ctaphid::Error::Timeout)
+        }
+
         fn send_recv(&self, cmd: u8, data: &[u8]) -> solo_ctaphid::Result<Vec<u8>> {
             self.inner.send_recv(cmd, data)
         }
@@ -312,7 +317,6 @@ mod tests {
             "Flash readback differs from the firmware at address 0x08000803: wrote 0x01, read 0x00".into(),
         ));
         let shown = format!("Error: {e}");
-        println!("{shown}");
         assert_eq!(shown.matches("error").count(), 1, "{shown}");
         assert!(shown.contains("0x08000803"), "{shown}");
         assert!(shown.contains("Run `solo program dfu` again"), "{shown}");

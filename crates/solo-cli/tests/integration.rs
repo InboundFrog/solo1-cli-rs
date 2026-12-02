@@ -44,8 +44,10 @@ fn test_version_hardware() {
     let response = hid
         .send_recv(solo1::protocol::CMD_GET_VERSION, &[])
         .expect("Version command failed");
-    assert!(response.len() >= 3, "Version response should be at least 3 bytes");
-    println!("Firmware version: {}.{}.{}", response[0], response[1], response[2]);
+    assert!(
+        response.len() >= 3,
+        "Version response should be at least 3 bytes, got {response:?}"
+    );
 }
 
 // ============================================================

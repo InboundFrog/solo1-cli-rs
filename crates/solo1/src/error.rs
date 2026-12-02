@@ -36,4 +36,10 @@ pub enum Error {
     Protocol(String),
 }
 
+/// Make a file error name its path: `<path>: <error>`, with the same
+/// `ErrorKind`. Use as `.map_err(io_with_path(path))`.
+pub fn io_with_path(path: &std::path::Path) -> impl FnOnce(std::io::Error) -> std::io::Error + '_ {
+    move |e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+}
+
 pub type Result<T> = std::result::Result<T, Error>;

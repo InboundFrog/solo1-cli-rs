@@ -1,5 +1,6 @@
+use super::common::with_host_hint;
 use crate::error::{Result, SoloError};
-use crate::output::{MakeCredentialOutput, print_json, write_json};
+use crate::output::{MakeCredentialOutput, write_json};
 use p256::elliptic_curve::Generate;
 use sha2::{Digest, Sha256};
 use solo_ctap2::authdata::{AuthenticatorData, FLAG_AT, FLAG_ED};
@@ -142,6 +143,11 @@ fn read_make_credential(response: &[u8], want_key: bool) -> Result<MakeCredentia
 }
 
 /// Print the credential id (or the JSON), then write the public key file.
+///
+/// The credential already exists on the key, so a failed print (for example a
+/// closed stdout) must not skip the file: the file is still written, and the
+/// print error is returned after it. If the file write also fails, its error
+/// (with the PEM) is returned.
 fn finish_make_credential(
     response: &[u8],
     json: bool,
@@ -150,11 +156,11 @@ fn finish_make_credential(
 ) -> Result<()> {
     let output = read_make_credential(response, json || public_key_out.is_some())?;
 
-    if json {
-        write_json(&mut out, &output)?;
+    let printed = if json {
+        write_json(&mut out, &output)
     } else {
-        outln!(out, "{}", output.credential_id);
-    }
+        writeln!(out, "{}", output.credential_id).map_err(SoloError::Stdout)
+    };
 
     if let (Some(path), Some(pem)) = (public_key_out, output.public_key_pem) {
         std::fs::write(path, &pem).map_err(|e| {
@@ -168,7 +174,7 @@ fn finish_make_credential(
         })?;
     }
 
-    Ok(())
+    printed
 }
 
 /// Decrypt the hmac-secret extension output returned by the authenticator.
@@ -255,6 +261,7 @@ pub fn cmd_challenge_response(
     challenge: &str,
     host: &str,
     json: bool,
+    out: impl Write,
 ) -> Result<()> {
     use ciborium::value::Value;
     use sha2::Digest as _;
@@ -293,10 +300,23 @@ pub fn cmd_challenge_response(
     let ga_response = solo_ctap2::ctap2_call(hid, 0x02, &get_assertion_cbor)?;
 
     // ── Step 8: Parse authData from getAssertion response ────────────────────
-    let ga_pairs = parse_cbor_map_response(&ga_response, "getAssertion")?;
+    let ga_pairs = parse_cbor_map_response(&ga_response, "getAssertion").map_err(|e| with_host_hint(e.into(), host))?;
+
+    finish_challenge_response(&ga_pairs, &shared_secret, json, out)
+}
+
+/// Read the hmac-secret output from the parsed getAssertion response, decrypt it
+/// with `shared_secret` and write it to `out` as hex (or as JSON).
+fn finish_challenge_response(
+    ga_pairs: &[(ciborium::value::Value, ciborium::value::Value)],
+    shared_secret: &[u8; 32],
+    json: bool,
+    mut out: impl Write,
+) -> Result<()> {
+    use ciborium::value::Value;
 
     // authData is at key 0x02 in the getAssertion response
-    let Some(Value::Bytes(auth_data)) = find_int_key(&ga_pairs, 0x02) else {
+    let Some(Value::Bytes(auth_data)) = find_int_key(ga_pairs, 0x02) else {
         return Err(SoloError::MalformedResponse(
             "getAssertion response missing authData (key 0x02)".into(),
         ));
@@ -327,7 +347,7 @@ pub fn cmd_challenge_response(
     };
 
     // ── Step 8 (cont): Decrypt the hmac-secret output ────────────────────────
-    let hmac_output = decrypt_hmac_secret(&shared_secret, &hmac_secret_enc)?;
+    let hmac_output = decrypt_hmac_secret(shared_secret, &hmac_secret_enc)?;
 
     // ── Step 9: Print the HMAC output as hex ────────────────────────────────
     let hmac_output_hex = hex::encode(
@@ -337,11 +357,14 @@ pub fn cmd_challenge_response(
     );
     if json {
         use crate::output::ChallengeResponseOutput;
-        return print_json(&ChallengeResponseOutput {
-            hmac_output: hmac_output_hex,
-        });
+        return write_json(
+            &mut out,
+            &ChallengeResponseOutput {
+                hmac_output: hmac_output_hex,
+            },
+        );
     }
-    outln!("{hmac_output_hex}");
+    outln!(out, "{hmac_output_hex}");
 
     Ok(())
 }
@@ -696,6 +719,51 @@ mod tests {
         assert_eq!(String::from_utf8(out).unwrap(), "abcd\n");
     }
 
+    struct FailingWriter;
+    impl Write for FailingWriter {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    /// A closed stdout must not skip the public key file (#279).
+    #[test]
+    fn test_finish_make_credential_writes_file_when_print_fails() {
+        use p256::pkcs8::DecodePublicKey;
+        let pub_key = p256::SecretKey::from_slice(&[0x42; 32]).unwrap().public_key();
+        let response = make_credential_response(&cose_bytes(&pub_key));
+        let dir = tempfile::tempdir().unwrap();
+
+        for json in [false, true] {
+            let path = dir.path().join(format!("pub{json}.pem"));
+            let err = finish_make_credential(&response, json, Some(&path), FailingWriter).unwrap_err();
+            assert!(matches!(err, SoloError::Stdout(_)), "unexpected error: {err}");
+            let pem = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(p256::PublicKey::from_public_key_pem(&pem).unwrap(), pub_key);
+        }
+    }
+
+    /// When the print and the file write both fail, the file error is returned,
+    /// because it holds the PEM text.
+    #[test]
+    fn test_finish_make_credential_both_fail_returns_file_error_with_pem() {
+        use p256::pkcs8::DecodePublicKey;
+        let pub_key = p256::SecretKey::from_slice(&[0x42; 32]).unwrap().public_key();
+        let response = make_credential_response(&cose_bytes(&pub_key));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing-dir").join("pub.pem");
+
+        let err = finish_make_credential(&response, false, Some(&path), FailingWriter).unwrap_err();
+
+        assert!(matches!(err, SoloError::IoError(_)), "unexpected error: {err}");
+        let text = err.to_string();
+        let (_, pem) = text.split_once("or it is lost:\n").unwrap();
+        assert_eq!(p256::PublicKey::from_public_key_pem(pem).unwrap(), pub_key);
+    }
+
     #[test]
     fn test_finish_make_credential_output_text_and_json() {
         let pub_key = p256::SecretKey::from_slice(&[0x42; 32]).unwrap().public_key();
@@ -719,6 +787,67 @@ mod tests {
         // Pretty JSON with the id first, then the key.
         assert!(
             text.starts_with("{\n  \"credential_id\": \"abcd\",\n  \"public_key_pem\": "),
+            "{text}"
+        );
+    }
+
+    /// A getAssertion answer whose hmac-secret output is `plain`, encrypted with `secret`.
+    fn assertion_pairs(secret: &[u8; 32], plain: &[u8]) -> Vec<(Value, Value)> {
+        let enc = aes256_cbc_encrypt(secret, plain).unwrap();
+        let mut auth_data = vec![0x11; 32]; // rpIdHash
+        auth_data.push(FLAG_ED);
+        auth_data.extend_from_slice(&[0, 0, 0, 1]); // signCount
+        ciborium::ser::into_writer(
+            &Value::Map(vec![(cbor_text("hmac-secret"), cbor_bytes(enc))]),
+            &mut auth_data,
+        )
+        .unwrap();
+        vec![(Value::Integer(2u64.into()), cbor_bytes(auth_data))]
+    }
+
+    #[test]
+    fn test_finish_challenge_response_text_and_json() {
+        use rand::TryRng;
+
+        let secret: [u8; 32] = rand::random();
+        let mut plain: Vec<u8> = vec![0u8; 32];
+        rand::rng().try_fill_bytes(&mut plain);
+
+        let pairs = assertion_pairs(&secret, &plain);
+        let hex = hex::encode(&plain);
+
+        let mut out = Vec::new();
+        finish_challenge_response(&pairs, &secret, false, &mut out).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), format!("{hex}\n"));
+
+        let mut out = Vec::new();
+        finish_challenge_response(&pairs, &secret, true, &mut out).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v, serde_json::json!({ "hmac_output": hex }));
+        assert_eq!(out.last(), Some(&b'\n'));
+    }
+
+    #[test]
+    fn test_challenge_response_no_credentials_hints_at_host() {
+        use p256::elliptic_curve::Generate;
+        use solo_ctaphid::mock::MockDevice;
+        let dev_key = p256::SecretKey::generate().public_key();
+        let mut ka = vec![0x00];
+        ciborium::ser::into_writer(
+            &Value::Map(vec![(
+                Value::Integer(1u64.into()),
+                Value::Map(cose_pairs_from_pub(&dev_key)),
+            )]),
+            &mut ka,
+        )
+        .unwrap();
+        let device = MockDevice::new(vec![Ok(ka), Ok(vec![0x2E])]);
+        let err =
+            cmd_challenge_response(&device, &[0xab], "secret", "other.example", false, std::io::sink()).unwrap_err();
+        assert!(matches!(err, SoloError::AuthenticatorError { code: 0x2E, .. }), "{err}");
+        let text = err.to_string();
+        assert!(
+            text.ends_with("no credentials for this id and host 'other.example'. Was it made with another --host?"),
             "{text}"
         );
     }

@@ -143,7 +143,7 @@ fn verification_outcome(signature_valid: bool, result: &solo1::crypto::Attestati
 /// request fails, if the attestation cannot be extracted from the response
 /// (missing attStmt or x5c certificate, or an unsupported attestation
 /// algorithm), or if the signature is invalid or the fingerprint is unknown.
-pub fn cmd_verify(hid: &impl HidDevice, json: bool) -> Result<()> {
+pub fn cmd_verify(hid: &impl HidDevice, json: bool, mut out: impl std::io::Write) -> Result<()> {
     use solo1::crypto::AttestationResult;
     use solo1::crypto::{check_attestation_fingerprint, check_cert_validity, sha256_hex};
 
@@ -183,7 +183,7 @@ pub fn cmd_verify(hid: &impl HidDevice, json: bool) -> Result<()> {
     let outcome = verification_outcome(signature_valid, &result);
 
     if json {
-        use crate::output::{VerifyOutput, print_json};
+        use crate::output::{VerifyOutput, write_json};
         let (device_type, device_name) = if signature_valid {
             match &result {
                 AttestationResult::GenuineConsumer(n) => ("genuine", Some(n.to_string())),
@@ -195,27 +195,32 @@ pub fn cmd_verify(hid: &impl HidDevice, json: bool) -> Result<()> {
             // the certificate may simply have been copied from a genuine key.
             ("invalid", None)
         };
-        print_json(&VerifyOutput {
-            device_type: device_type.to_string(),
-            device_name,
-            fingerprint,
-            spki_fingerprint,
-            cert_expired,
-            signature_valid,
-        })?;
+        write_json(
+            &mut out,
+            &VerifyOutput {
+                device_type: device_type.to_string(),
+                device_name,
+                fingerprint,
+                spki_fingerprint,
+                cert_expired,
+                signature_valid,
+            },
+        )?;
         return outcome;
     }
 
-    outln!("Attestation certificate SHA-256: {fingerprint}");
-    outln!("Attestation certificate SPKI:    {spki_fingerprint}");
+    outln!(out, "Attestation certificate SHA-256: {fingerprint}");
+    outln!(out, "Attestation certificate SPKI:    {spki_fingerprint}");
     if cert_expired {
         outln!(
+            out,
             "WARNING: Attestation certificate has expired. \
              The device may still be genuine but the certificate is no longer valid."
         );
     }
     if !signature_valid {
         outln!(
+            out,
             "FAILED: Attestation signature is invalid. The device did not prove \
              possession of the attestation key matching its certificate; \
              it may be counterfeit."
@@ -224,13 +229,19 @@ pub fn cmd_verify(hid: &impl HidDevice, json: bool) -> Result<()> {
     }
     match result {
         AttestationResult::GenuineConsumer(name) => {
-            outln!("OK: Genuine SoloKeys device: {name}");
+            outln!(out, "OK: Genuine SoloKeys device: {name}");
         }
         AttestationResult::DeveloperDevice(name) => {
-            outln!("WARNING: Developer/non-production device: {name}. Not a genuine consumer key.");
+            outln!(
+                out,
+                "WARNING: Developer/non-production device: {name}. Not a genuine consumer key."
+            );
         }
         AttestationResult::Unknown => {
-            outln!("FAILED: Could not verify device authenticity. Certificate fingerprint not recognised.");
+            outln!(
+                out,
+                "FAILED: Could not verify device authenticity. Certificate fingerprint not recognised."
+            );
         }
     }
 
@@ -290,14 +301,19 @@ mod tests {
     ///
     /// Returns `(cert_der, auth_data, sig_der)`.
     fn make_signed_attestation(client_data_hash: &[u8]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        make_signed_attestation_with(client_data_hash, &rcgen::CertificateParams::default())
+    }
+
+    fn make_signed_attestation_with(
+        client_data_hash: &[u8],
+        params: &rcgen::CertificateParams,
+    ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         use p256::ecdsa::{DerSignature, SigningKey, signature::Signer};
         use p256::pkcs8::DecodePrivateKey;
-        use rcgen::{CertificateParams, KeyPair};
+        use rcgen::KeyPair;
 
         let key_pair = KeyPair::generate().expect("key gen failed");
-        let cert = CertificateParams::default()
-            .self_signed(&key_pair)
-            .expect("self_signed failed");
+        let cert = params.self_signed(&key_pair).expect("self_signed failed");
         let signing_key = SigningKey::from_pkcs8_pem(&key_pair.serialize_pem()).expect("key load failed");
 
         let auth_data: Vec<u8> = (0u8..37).collect();
@@ -449,7 +465,7 @@ mod tests {
         let mc_resp = build_make_credential_response(Some(&auth_data), Some(-7), Some(&sig), Some(&cert_der));
         for json in [true, false] {
             let device = MockDevice::new(vec![Ok(get_info_response()), Ok(mc_resp.clone())]);
-            assert!(cmd_verify(&device, json).is_err());
+            assert!(cmd_verify(&device, json, std::io::sink()).is_err());
         }
     }
 
@@ -473,7 +489,7 @@ mod tests {
         let mc_resp = build_make_credential_response(Some(&auth_data), Some(-7), Some(&sig), Some(&cert_der));
         for json in [true, false] {
             let device = MockDevice::new(vec![Ok(get_info_response()), Ok(mc_resp.clone())]);
-            assert!(cmd_verify(&device, json).is_err());
+            assert!(cmd_verify(&device, json, std::io::sink()).is_err());
         }
     }
 
@@ -488,6 +504,100 @@ mod tests {
             Some(&cert_der),
         );
         let device = MockDevice::new(vec![Ok(get_info_response()), Ok(mc_resp)]);
-        assert!(cmd_verify(&device, true).is_err());
+        assert!(cmd_verify(&device, true, std::io::sink()).is_err());
+    }
+
+    /// Runs `cmd_verify` on a signed response and returns (result, stdout).
+    fn verify_output(json: bool, tamper_sig: bool) -> (Result<()>, String) {
+        let hash = verify_client_data_hash();
+        let (cert_der, auth_data, mut sig) = make_signed_attestation(&hash);
+        if tamper_sig {
+            *sig.last_mut().unwrap() ^= 0x01;
+        }
+        let mc_resp = build_make_credential_response(Some(&auth_data), Some(-7), Some(&sig), Some(&cert_der));
+        let device = MockDevice::new(vec![Ok(get_info_response()), Ok(mc_resp)]);
+        let mut out = Vec::new();
+        let r = cmd_verify(&device, json, &mut out);
+        (r, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn cmd_verify_text_for_unknown_fingerprint() {
+        let (r, out) = verify_output(false, false);
+        assert!(r.is_err());
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 3, "{out}");
+        assert!(lines[0].starts_with("Attestation certificate SHA-256: "));
+        assert!(lines[1].starts_with("Attestation certificate SPKI:    "));
+        assert_eq!(
+            lines[2],
+            "FAILED: Could not verify device authenticity. Certificate fingerprint not recognised."
+        );
+    }
+
+    #[test]
+    fn cmd_verify_text_for_invalid_signature() {
+        let (r, out) = verify_output(false, true);
+        assert!(r.is_err());
+        assert!(
+            out.lines()
+                .nth(2)
+                .unwrap()
+                .starts_with("FAILED: Attestation signature is invalid.")
+        );
+        assert_eq!(out.lines().count(), 3, "{out}");
+    }
+
+    #[test]
+    fn cmd_verify_json_fields() {
+        let (r, out) = verify_output(true, false);
+        assert!(r.is_err());
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["device_type"], "unknown");
+        assert_eq!(v["signature_valid"], true);
+        assert_eq!(v["cert_expired"], false);
+        assert!(v["fingerprint"].is_string() && v["spki_fingerprint"].is_string());
+        assert!(v.get("device_name").is_none_or(serde_json::Value::is_null));
+
+        let (_, out) = verify_output(true, true);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["device_type"], "invalid");
+        assert_eq!(v["signature_valid"], false);
+    }
+
+    #[test]
+    fn cmd_verify_text_warns_about_an_expired_certificate() {
+        let mut params = rcgen::CertificateParams::default();
+        params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+        let hash = verify_client_data_hash();
+        let (cert_der, auth_data, sig) = make_signed_attestation_with(&hash, &params);
+        let mc_resp = build_make_credential_response(Some(&auth_data), Some(-7), Some(&sig), Some(&cert_der));
+        let device = MockDevice::new(vec![Ok(get_info_response()), Ok(mc_resp)]);
+        let mut out = Vec::new();
+        assert!(cmd_verify(&device, false, &mut out).is_err());
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(
+            out.lines().nth(2),
+            Some(
+                "WARNING: Attestation certificate has expired. The device may still be genuine but the certificate is no longer valid."
+            ),
+            "{out}"
+        );
+
+        // JSON: the same fact is the cert_expired field.
+        let device = MockDevice::new(vec![
+            Ok(get_info_response()),
+            Ok(build_make_credential_response(
+                Some(&auth_data),
+                Some(-7),
+                Some(&sig),
+                Some(&cert_der),
+            )),
+        ]);
+        let mut out = Vec::new();
+        assert!(cmd_verify(&device, true, &mut out).is_err());
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["cert_expired"], true);
     }
 }

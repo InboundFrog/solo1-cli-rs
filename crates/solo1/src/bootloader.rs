@@ -252,6 +252,10 @@ mod tests {
     }
 
     impl solo_ctaphid::HidDevice for RecordingDevice {
+        fn recv_timeout(&self, _cmd: u8, _timeout: std::time::Duration) -> solo_ctaphid::Result<Vec<u8>> {
+            Err(solo_ctaphid::Error::Timeout)
+        }
+
         fn send_recv(&self, _cmd: u8, data: &[u8]) -> solo_ctaphid::Result<Vec<u8>> {
             let addr = u32::from_le_bytes([data[1], data[2], data[3], 0]) | 0x0800_0000;
             let len = usize::from(u16::from_be_bytes([data[8], data[9]]));

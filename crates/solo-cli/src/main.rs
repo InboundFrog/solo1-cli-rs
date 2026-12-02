@@ -6,7 +6,6 @@ use solo_cli::device::{Key, Model};
 use solo_cli::errln;
 use solo_cli::error;
 use solo_cli::outln;
-use solo_cli::output;
 
 fn main() {
     let cli = Cli::parse();
@@ -104,7 +103,7 @@ fn run(cli: Cli) -> error::Result<()> {
         }
 
         Commands::Ls { json } => {
-            top::cmd_ls(json)?;
+            top::cmd_ls(json, std::io::stdout())?;
         }
 
         Commands::Key(key_args) => {
@@ -180,6 +179,8 @@ fn run_probe(
     key::cmd_probe(&key.hid, hash_type, &data, json, &mut std::io::stdout().lock())
 }
 
+/// Stderr is not locked here: the lock would be held for the whole touch wait, and the
+/// Ctrl-C handler writes to stderr before it exits, so it would block until the touch.
 fn sign_file_to_stdio(
     hid: &impl solo_ctaphid::HidDevice,
     credential_id: &[u8],
@@ -194,7 +195,7 @@ fn sign_file_to_stdio(
         filename,
         json,
         &mut std::io::stdout().lock(),
-        &mut std::io::stderr().lock(),
+        &mut std::io::stderr(),
     )
 }
 
@@ -234,11 +235,7 @@ fn run_key_command(
         KeyCommands::Rng { command } => match command {
             RngCommands::Hexbytes { num } => {
                 let hex = key::cmd_rng_hexbytes(hid, num)?;
-                if json {
-                    output::print_json(&output::RngOutput { bytes: hex })?;
-                } else {
-                    outln!("{hex}");
-                }
+                key::write_rng_hex(hex, json, out)?;
             }
             RngCommands::Raw => {
                 key::cmd_rng_raw(hid)?;
@@ -253,13 +250,13 @@ fn run_key_command(
             challenge,
             host,
         } => {
-            key::cmd_challenge_response(hid, &credential_id, &challenge, &host, json)?;
+            key::cmd_challenge_response(hid, &credential_id, &challenge, &host, json, out)?;
         }
 
         KeyCommands::Verify => {
             // Only Solo 1 attestation fingerprints are known.
             key.require(Model::Solo1, "key verify")?;
-            key::cmd_verify(hid, json)?;
+            key::cmd_verify(hid, json, out)?;
         }
 
         KeyCommands::Version => match key.model {
@@ -318,7 +315,7 @@ fn run_key_command(
                 key::credential::cmd_credential_info(hid, json, out)?;
             }
             CredentialCommands::Ls => {
-                key::credential::cmd_credential_ls(hid, json)?;
+                key::credential::cmd_credential_ls(hid, json, out)?;
             }
             CredentialCommands::Rm {
                 credential_id,
@@ -430,6 +427,59 @@ mod tests {
         clippy::cast_possible_truncation
     )]
     use super::*;
+
+    #[test]
+    fn sign_file_does_not_hold_the_stderr_lock_while_waiting_for_a_touch() {
+        use std::sync::Mutex;
+        use std::sync::mpsc::{Receiver, Sender, channel};
+        use std::time::Duration;
+
+        /// A device that blocks in `send_recv`, like a key waiting for a touch.
+        struct WaitingDevice {
+            waiting: Sender<()>,
+            release: Mutex<Receiver<()>>,
+        }
+        impl solo_ctaphid::HidDevice for WaitingDevice {
+            fn recv_timeout(&self, _cmd: u8, _timeout: std::time::Duration) -> solo_ctaphid::Result<Vec<u8>> {
+                Err(solo_ctaphid::Error::Timeout)
+            }
+
+            fn send_recv(&self, _cmd: u8, _data: &[u8]) -> solo_ctaphid::Result<Vec<u8>> {
+                self.waiting.send(()).unwrap();
+                self.release.lock().unwrap().recv().unwrap();
+                Err(solo_ctaphid::Error::Timeout)
+            }
+            fn send(&self, _cmd: u8, _data: &[u8]) -> solo_ctaphid::Result<()> {
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("data");
+        std::fs::write(&file, b"x").unwrap();
+        let (waiting_tx, waiting_rx) = channel();
+        let (release_tx, release_rx) = channel();
+        let dev = WaitingDevice {
+            waiting: waiting_tx,
+            release: Mutex::new(release_rx),
+        };
+
+        let got_lock = std::thread::scope(|s| {
+            let signer = s.spawn(|| sign_file_to_stdio(&dev, b"id", "example.com", &file, true));
+            waiting_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            // What the Ctrl-C handler does: take the stderr lock on another thread.
+            let (done_tx, done_rx) = channel();
+            s.spawn(move || {
+                drop(std::io::stderr().lock());
+                let _ = done_tx.send(());
+            });
+            let got = done_rx.recv_timeout(Duration::from_secs(5)).is_ok();
+            release_tx.send(()).unwrap();
+            assert!(signer.join().unwrap().is_err());
+            got
+        });
+        assert!(got_lock, "stderr stayed locked while waiting for the touch");
+    }
 
     #[test]
     fn closed_stdout_ends_quietly_with_141() {
