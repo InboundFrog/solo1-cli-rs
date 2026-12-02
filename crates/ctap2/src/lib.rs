@@ -10,6 +10,7 @@ pub mod error;
 pub mod get_assertion;
 pub mod hmac_secret;
 pub mod make_credential;
+pub mod reset;
 
 pub use error::{Error, Result};
 
