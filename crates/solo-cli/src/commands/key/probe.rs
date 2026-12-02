@@ -264,7 +264,7 @@ fn check_ga_response(
 
     // Same checks as verify-file: authData parses, is for `host`, and has the user-present flag.
     let parsed = AuthenticatorData::parse(auth_data)?;
-    if parsed.rp_id_hash[..] != Sha256::digest(host.as_bytes())[..] {
+    if !parsed.is_for_rp_id(host) {
         return Err(SoloError::MalformedResponse(format!(
             "getAssertion authData is not for the rpId {host} (rpIdHash does not match)"
         )));
