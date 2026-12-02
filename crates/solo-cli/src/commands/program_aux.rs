@@ -150,6 +150,10 @@ mod tests {
     }
 
     impl HidDevice for Recorder {
+        fn recv_timeout(&self, _cmd: u8, _timeout: std::time::Duration) -> solo_ctaphid::Result<Vec<u8>> {
+            Err(solo_ctaphid::Error::Timeout)
+        }
+
         fn send_recv(&self, cmd: u8, data: &[u8]) -> solo_ctaphid::Result<Vec<u8>> {
             self.queried.borrow_mut().push((cmd, data.to_vec()));
             if let Some(e) = self.query_err.borrow_mut().take() {

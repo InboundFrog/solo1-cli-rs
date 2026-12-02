@@ -521,6 +521,10 @@ mod tests {
     struct Recorder(std::cell::RefCell<Vec<u8>>, Vec<u8>);
 
     impl HidDevice for Recorder {
+        fn recv_timeout(&self, _cmd: u8, _timeout: std::time::Duration) -> solo_ctaphid::Result<Vec<u8>> {
+            Err(solo_ctaphid::Error::Timeout)
+        }
+
         fn send_recv(&self, _cmd: u8, data: &[u8]) -> solo_ctaphid::Result<Vec<u8>> {
             *self.0.borrow_mut() = data.to_vec();
             Ok(self.1.clone())
