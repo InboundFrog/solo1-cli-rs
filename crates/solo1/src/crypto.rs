@@ -173,10 +173,18 @@ pub fn check_attestation_fingerprint(cert_der: &[u8]) -> AttestationResult {
 //
 // See docs/reviews/20260414_001/0003-attestation_chain_validation.md (TODO(0003)).
 
+/// Solo 1: SPKI fingerprint of the certificate `SOLO_ATTESTATION_CERT` in
+/// `firmware.rs`.
+///
+/// A test computes it from that certificate. It is the same value as
+/// `SOLO_TAP_SPKI_FINGERPRINT`.
+pub const SOLO_SPKI_FINGERPRINT: &str = "6b50560fef4c768b6e9a7a7749415a7c01d39842be3e4f7b8e859ba2a4be7049";
+
 /// Solo Tap.
 ///
 /// Not checked: no Solo Tap certificate is in the repository, so this value
-/// cannot be recomputed here.
+/// cannot be recomputed from a Tap certificate. It is the same value as
+/// `SOLO_SPKI_FINGERPRINT`.
 pub const SOLO_TAP_SPKI_FINGERPRINT: &str = "6b50560fef4c768b6e9a7a7749415a7c01d39842be3e4f7b8e859ba2a4be7049";
 
 /// Solo Hacker: SPKI fingerprint of the default certificate
@@ -615,6 +623,19 @@ mod tests {
             extract_spki_fingerprint(HACKER_ATTESTATION_CERT).expect("spki extract failed"),
             SOLO_HACKER_SPKI_FINGERPRINT
         );
+    }
+
+    #[test]
+    fn solo_spki_fingerprint_matches_solo_cert() {
+        use crate::firmware::SOLO_ATTESTATION_CERT;
+        // The cert is the one behind SOLO_FINGERPRINT.
+        assert_eq!(sha256_hex(SOLO_ATTESTATION_CERT), SOLO_FINGERPRINT);
+        assert_eq!(
+            extract_spki_fingerprint(SOLO_ATTESTATION_CERT).expect("spki extract failed"),
+            SOLO_SPKI_FINGERPRINT
+        );
+        // The Solo Tap value in this file is the same.
+        assert_eq!(SOLO_TAP_SPKI_FINGERPRINT, SOLO_SPKI_FINGERPRINT);
     }
 
     #[test]

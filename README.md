@@ -408,7 +408,7 @@ attestation certificate with known fingerprints. It computes two kinds of finger
 | Device type          | SPKI fingerprint (SHA-256)                                                      |
 |----------------------|---------------------------------------------------------------------------------|
 | Solo Tap             | `6b50560fef4c768b6e9a7a7749415a7c01d39842be3e4f7b8e859ba2a4be7049`              |
-| Solo 1               | not yet collected                                                               |
+| Solo 1               | `6b50560fef4c768b6e9a7a7749415a7c01d39842be3e4f7b8e859ba2a4be7049`              |
 | Solo Mu              | not yet collected                                                               |
 | Solo ≤v3.0.0         | not yet collected                                                               |
 | Solo Hacker          | `ac2fb933d680b1f427be5f197856c0ef827b8987d3b5d9546d8030ad8b8e8ac5`              |
@@ -416,6 +416,11 @@ attestation certificate with known fingerprints. It computes two kinds of finger
 
 The Solo Hacker value is for the default certificate in the source. A hacker build
 with its own `--attestation-cert` has a different value.
+
+The Solo 1 value is from the certificate in the solokeys/solo1 firmware source
+(`targets/stm32l432/src/attestation.c`, tag 4.1.5). The Solo Tap value is the same
+string. The Tap certificate itself has not been found in public data, so the Tap value
+is not checked here.
 
 To get a missing value, run `solo key verify --json` with a real key. Read the
 `spki_fingerprint` field in the output. If you have one of these devices, please send
