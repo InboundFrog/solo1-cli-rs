@@ -1,9 +1,9 @@
-/// Minimal stderr logger behind the `log` facade.
-///
-/// Library modules log through `log::debug!` and friends; only the CLI decides
-/// what reaches the terminal. With `--verbose`, debug records from this
-/// project's crates are shown. Other crates (HTTP, USB, ...) only ever show
-/// warnings and errors, so `--verbose` output stays about the device.
+//! Minimal stderr logger behind the `log` facade.
+//!
+//! Library modules log through `log::debug!` and friends; only the CLI decides
+//! what reaches the terminal. With `--verbose`, debug records from this
+//! project's crates are shown. Other crates (HTTP, USB, ...) only ever show
+//! warnings and errors, so `--verbose` output stays about the device.
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
 /// Crate-name prefix shared by every crate in this project.

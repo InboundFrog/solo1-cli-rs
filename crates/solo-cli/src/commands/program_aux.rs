@@ -1,9 +1,12 @@
+//! `program aux` subcommands: bootloader mode switching, bootloader version, reboot, DFU mode.
 use crate::error::Result;
-/// `program aux` subcommands: bootloader mode switching, reboot, DFU mode.
 use solo_ctaphid::HidDevice;
 use solo1::bootloader::{bootloader_cmd, build_bootloader_packet};
 use solo1::dfu::DfuDevice;
 use solo1::protocol::{CMD_BOOT, CMD_ENTER_BOOT, CMD_ENTER_DFU, CMD_ENTER_ST_BOOT, CMD_REBOOT, CMD_VERSION};
+
+/// CTAPHID error code "invalid command".
+const CTAPHID_ERR_INVALID_CMD: u8 = 0x01;
 
 /// Enter bootloader mode (from firmware).
 /// Sends command 0x51 directly, without the bootloader wrapper, because the
@@ -33,8 +36,9 @@ pub fn cmd_leave_bootloader(hid: &impl HidDevice) -> Result<()> {
 ///
 /// Like the reference tool (`enter_st_dfu` in `solo/devices/solo_v1.py`), this first asks the
 /// key for the bootloader version. If the key answers, it runs the Solo bootloader, and the
-/// `CMD_ENTER_DFU` (0x46) operation is sent inside a `CMD_BOOT` packet. Otherwise it runs the
-/// normal firmware, and `CMD_ENTER_ST_BOOT` (0x52) is sent. The value 0x46 is `st_dfu` in
+/// `CMD_ENTER_DFU` (0x46) operation is sent inside a `CMD_BOOT` packet. If the key answers
+/// with CTAPHID error 01 (invalid command), it runs the normal firmware, and `CMD_ENTER_ST_BOOT`
+/// (0x52) is sent. Any other error is returned and nothing is sent. The value 0x46 is `st_dfu` in
 /// `solo/commands.py` (line 29) of solokeys/solo1-cli and `BootBootloader` in
 /// `targets/stm32l432/bootloader/bootloader.c` (line 39) of solokeys/solo at tag 4.1.5.
 /// That firmware handles it only in development ("hacker") builds (`SOLO_HACKER`, line 292).
@@ -47,14 +51,18 @@ pub fn cmd_leave_bootloader(hid: &impl HidDevice) -> Result<()> {
 /// error status. Neither reply is read.
 ///
 /// # Errors
-/// Returns an error if the command cannot be sent to the device.
+/// Returns an error if the command cannot be sent to the device, or if the version query
+/// fails with anything other than CTAPHID error 01 (invalid command).
 pub fn cmd_enter_dfu(hid: &impl HidDevice) -> Result<()> {
     match bootloader_cmd(hid, CMD_VERSION, 0, &[]) {
         Ok(_) => hid.send(CMD_BOOT, &build_bootloader_packet(CMD_ENTER_DFU, 0, &[])?)?,
-        Err(e) => {
-            log::debug!("bootloader version query failed, so the key runs normal firmware: {e}");
+        // Only CTAPHID error 01 (invalid command) means normal firmware, as in the reference
+        // tool's `is_solo_bootloader`. Any other error is passed on.
+        Err(solo1::Error::Transport(solo_ctaphid::Error::Ctaphid(CTAPHID_ERR_INVALID_CMD))) => {
+            log::debug!("bootloader version query got invalid command, so the key runs normal firmware");
             hid.send(CMD_ENTER_ST_BOOT, &[])?;
         }
+        Err(e) => return Err(e.into()),
     }
     crate::errln!("Entering ST DFU mode...");
     Ok(())
@@ -134,6 +142,8 @@ mod tests {
     /// Records every `send`. `send_recv` answers the version query with `version`.
     struct Recorder {
         version: Option<Vec<u8>>,
+        /// If set, the next `send_recv` fails with this error instead of using `version`.
+        query_err: RefCell<Option<solo_ctaphid::Error>>,
         send_fails: bool,
         sent: RefCell<Vec<(u8, Vec<u8>)>>,
         queried: RefCell<Vec<(u8, Vec<u8>)>>,
@@ -142,10 +152,13 @@ mod tests {
     impl HidDevice for Recorder {
         fn send_recv(&self, cmd: u8, data: &[u8]) -> solo_ctaphid::Result<Vec<u8>> {
             self.queried.borrow_mut().push((cmd, data.to_vec()));
+            if let Some(e) = self.query_err.borrow_mut().take() {
+                return Err(e);
+            }
             // A 4.1.5 firmware key answers the query with CTAPHID error 01 (invalid command).
             self.version
                 .clone()
-                .ok_or_else(|| solo_ctaphid::Error::Protocol("CTAPHID error: 01".into()))
+                .ok_or(solo_ctaphid::Error::Ctaphid(CTAPHID_ERR_INVALID_CMD))
         }
 
         fn send(&self, cmd: u8, data: &[u8]) -> solo_ctaphid::Result<()> {
@@ -160,6 +173,7 @@ mod tests {
 
     fn recorder(bootloader: bool, send_fails: bool) -> Recorder {
         Recorder {
+            query_err: RefCell::new(None),
             version: bootloader.then(|| vec![0, 2, 5, 3]),
             send_fails,
             sent: RefCell::new(Vec::new()),
@@ -171,6 +185,23 @@ mod tests {
     fn enter_dfu_send_failure_is_returned() {
         assert!(cmd_enter_dfu(&recorder(false, true)).is_err());
         assert!(cmd_enter_dfu(&recorder(true, true)).is_err());
+    }
+
+    #[test]
+    fn enter_dfu_other_query_error_is_returned_and_nothing_sent() {
+        let dev = recorder(false, false);
+        *dev.query_err.borrow_mut() = Some(solo_ctaphid::Error::Ctaphid(0x06));
+        let e = cmd_enter_dfu(&dev).unwrap_err();
+        assert_eq!(e.to_string(), "Protocol error: CTAPHID error: 06");
+        assert!(dev.sent.borrow().is_empty());
+
+        let dev = recorder(false, false);
+        *dev.query_err.borrow_mut() = Some(solo_ctaphid::Error::Timeout);
+        assert!(matches!(
+            cmd_enter_dfu(&dev).unwrap_err(),
+            crate::error::SoloError::Timeout
+        ));
+        assert!(dev.sent.borrow().is_empty());
     }
 
     #[test]

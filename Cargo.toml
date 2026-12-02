@@ -14,7 +14,7 @@ solo1 = { path = "crates/solo1" }
 solo2 = { path = "crates/solo2" }
 
 # Third-party
-aes = "0.9"
+aes = { version = "0.9", features = ["zeroize"] }
 base64 = "0.23"
 cbc = { version = "0.2", features = ["alloc"] }
 ciborium = "0.2"
