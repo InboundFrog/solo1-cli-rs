@@ -197,7 +197,7 @@ pub fn cmd_sign_file(
     ]);
 
     // CTAP2 getAssertion (0x02)
-    let ga_response = solo_ctap2::ctap2_call(hid, 0x02, &get_assertion_cbor)?;
+    let ga_response = ctap2::ctap2_call(hid, 0x02, &get_assertion_cbor)?;
     check_ga_response(&ga_response, host, filename, &file_hash, json, out, err).map_err(|e| with_host_hint(e, host))
 }
 
@@ -250,10 +250,10 @@ fn check_ga_response(
     err: &mut impl Write,
 ) -> Result<()> {
     use ciborium::value::Value;
-    use solo_ctap2::authdata::{AuthenticatorData, FLAG_UP};
-    use solo_ctap2::cbor::find_int_key;
+    use ctap2::authdata::{AuthenticatorData, FLAG_UP};
+    use ctap2::cbor::find_int_key;
 
-    let ga_pairs = solo_ctap2::parse_cbor_map_response(ga_response, "getAssertion")?;
+    let ga_pairs = ctap2::parse_cbor_map_response(ga_response, "getAssertion")?;
 
     // 0x02: authData bytes. The signature covers them, so a verifier needs them.
     let Some(Value::Bytes(auth_data)) = find_int_key(&ga_pairs, 0x02) else {

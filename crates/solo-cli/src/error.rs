@@ -105,22 +105,22 @@ impl From<solo1::Error> for SoloError {
     }
 }
 
-impl From<solo_ctap2::Error> for SoloError {
+impl From<ctap2::Error> for SoloError {
     /// Each CTAP2 error maps to the equivalent existing variant, so messages
     /// and `matches!` checks are unchanged.
-    fn from(e: solo_ctap2::Error) -> Self {
+    fn from(e: ctap2::Error) -> Self {
         match e {
-            solo_ctap2::Error::Transport(t) => t.into(),
-            solo_ctap2::Error::Authenticator { step, code, message } => Self::AuthenticatorError {
+            ctap2::Error::Transport(t) => t.into(),
+            ctap2::Error::Authenticator { step, code, message } => Self::AuthenticatorError {
                 step,
                 code,
                 message: message.to_owned(),
             },
-            solo_ctap2::Error::CborSer(e) => Self::CborSerError(e),
-            solo_ctap2::Error::CborDe(e) => Self::CborDeError(e),
-            solo_ctap2::Error::MalformedResponse(m) => Self::MalformedResponse(m),
-            solo_ctap2::Error::Crypto(m) => Self::CryptoError(m),
-            solo_ctap2::Error::Protocol(m) => Self::ProtocolError(m),
+            ctap2::Error::CborSer(e) => Self::CborSerError(e),
+            ctap2::Error::CborDe(e) => Self::CborDeError(e),
+            ctap2::Error::MalformedResponse(m) => Self::MalformedResponse(m),
+            ctap2::Error::Crypto(m) => Self::CryptoError(m),
+            ctap2::Error::Protocol(m) => Self::ProtocolError(m),
         }
     }
 }
@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn test_ctap2_errors_map_to_existing_variants() {
-        let e = SoloError::from(solo_ctap2::Error::Authenticator {
+        let e = SoloError::from(ctap2::Error::Authenticator {
             step: "setPIN",
             code: 0x31,
             message: "PIN invalid",
@@ -170,7 +170,7 @@ mod tests {
         assert!(matches!(e, SoloError::AuthenticatorError { code: 0x31, .. }));
         assert!(e.to_string().contains("in setPIN"), "{e}");
 
-        let e = SoloError::from(solo_ctap2::Error::Transport(solo_ctaphid::Error::Timeout));
+        let e = SoloError::from(ctap2::Error::Transport(solo_ctaphid::Error::Timeout));
         assert!(matches!(e, SoloError::Timeout));
     }
 

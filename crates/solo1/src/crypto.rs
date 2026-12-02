@@ -163,56 +163,8 @@ pub fn check_attestation_fingerprint(cert_der: &[u8]) -> AttestationResult {
 }
 
 // ---------------------------------------------------------------------------
-// SPKI fingerprint constants
-// ---------------------------------------------------------------------------
-//
-// An SPKI fingerprint is `sha256_hex` of the DER bytes of the certificate's
-// `SubjectPublicKeyInfo` (see `extract_spki_fingerprint`). A value is added
-// here only when it is known. Nothing in the workspace uses these values yet:
-// `check_attestation_fingerprint` compares the full-DER fingerprint.
-//
-// See docs/reviews/20260414_001/0003-attestation_chain_validation.md (TODO(0003)).
-
-/// Solo Tap.
-///
-/// Not checked: no Solo Tap certificate is in the repository, so this value
-/// cannot be recomputed here.
-pub const SOLO_TAP_SPKI_FINGERPRINT: &str = "6b50560fef4c768b6e9a7a7749415a7c01d39842be3e4f7b8e859ba2a4be7049";
-
-/// Solo Hacker: SPKI fingerprint of the default certificate
-/// `HACKER_ATTESTATION_CERT` in `firmware.rs`.
-///
-/// A test computes it from that certificate. A hacker build with its own `--attestation-cert` has a
-/// different value.
-pub const SOLO_HACKER_SPKI_FINGERPRINT: &str = "ac2fb933d680b1f427be5f197856c0ef827b8987d3b5d9546d8030ad8b8e8ac5";
-
-// ---------------------------------------------------------------------------
 // New certificate utility functions
 // ---------------------------------------------------------------------------
-
-/// Extract the SHA-256 fingerprint of the Subject Public Key Info (SPKI)
-/// from a DER-encoded X.509 certificate.
-///
-/// Unlike `sha256_hex(cert_der)` (which fingerprints the entire certificate),
-/// this function fingerprints only the `SubjectPublicKeyInfo` structure inside
-/// the `TBSCertificate`.  Two certificates for the same attestation key but with
-/// different validity dates or extensions will produce the **same** SPKI
-/// fingerprint and **different** full-DER fingerprints.
-///
-/// This is the building block for future SPKI pinning (see TODO(0003) above).
-///
-/// # Errors
-/// Returns [`Error::Crypto`] if `cert_der` is not a parseable X.509
-/// certificate, or its `SubjectPublicKeyInfo` cannot be re-encoded to DER.
-pub fn extract_spki_fingerprint(cert_der: &[u8]) -> Result<String> {
-    let cert = Certificate::from_der(cert_der).map_err(|e| Error::Crypto(format!("Certificate parse error: {e}")))?;
-    let spki_der = cert
-        .tbs_certificate()
-        .subject_public_key_info()
-        .to_der()
-        .map_err(|e| Error::Crypto(format!("SPKI encode error: {e}")))?;
-    Ok(sha256_hex(&spki_der))
-}
 
 /// Check whether the current system time falls within the certificate's
 /// `notBefore`..=`notAfter` validity window.
@@ -510,7 +462,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Helpers and tests for extract_spki_fingerprint / check_cert_validity
+    // Helpers and tests for check_cert_validity
     // -----------------------------------------------------------------------
 
     /// Generate a self-signed DER certificate with the given validity window,
@@ -528,51 +480,6 @@ mod tests {
         params.not_after = not_after;
         let cert = params.self_signed(&key_pair).expect("self_signed failed");
         (cert.der().to_vec(), key_pem)
-    }
-
-    /// Generate a self-signed DER certificate with a given validity window,
-    /// reusing a specific PEM-encoded key pair.
-    #[cfg(test)]
-    fn make_test_cert_from_key(
-        not_before: time::OffsetDateTime,
-        not_after: time::OffsetDateTime,
-        key_pem: &str,
-    ) -> Vec<u8> {
-        use rcgen::{CertificateParams, KeyPair};
-
-        let key_pair = KeyPair::from_pem(key_pem).expect("key load failed");
-        let mut params = CertificateParams::default();
-        params.not_before = not_before;
-        params.not_after = not_after;
-        let cert = params.self_signed(&key_pair).expect("self_signed failed");
-        cert.der().to_vec()
-    }
-
-    #[test]
-    fn extract_spki_fingerprint_is_stable() {
-        // Two certs with the SAME key but DIFFERENT validity windows should
-        // have the same SPKI fingerprint but different full-DER fingerprints.
-        let now = time::OffsetDateTime::now_utc();
-        let past = now - time::Duration::days(365);
-        let future = now + time::Duration::days(365);
-        let far_future = now + time::Duration::days(730);
-
-        let (der1, key_pem) = make_test_cert_with_key(past, future);
-        let der2 = make_test_cert_from_key(past - time::Duration::days(10), far_future, &key_pem);
-
-        let spki_fp1 = extract_spki_fingerprint(&der1).expect("spki extract failed");
-        let spki_fp2 = extract_spki_fingerprint(&der2).expect("spki extract failed");
-
-        // Same key → same SPKI fingerprint
-        assert_eq!(spki_fp1, spki_fp2, "SPKI fingerprint should be key-stable");
-
-        // Different validity window → different full-DER fingerprint
-        let der_fp1 = sha256_hex(&der1);
-        let der_fp2 = sha256_hex(&der2);
-        assert_ne!(
-            der_fp1, der_fp2,
-            "Full DER fingerprint should differ between re-issued certs"
-        );
     }
 
     #[test]
@@ -607,32 +514,82 @@ mod tests {
     }
 
     #[test]
-    fn hacker_spki_fingerprint_matches_hacker_cert() {
-        use crate::firmware::HACKER_ATTESTATION_CERT;
-        // The cert is the one behind SOLO_HACKER_FINGERPRINT.
-        assert_eq!(sha256_hex(HACKER_ATTESTATION_CERT), SOLO_HACKER_FINGERPRINT);
+    fn solo_cert_matches_solo_fingerprint() {
+        use crate::firmware::SOLO_ATTESTATION_CERT;
+        assert_eq!(sha256_hex(SOLO_ATTESTATION_CERT), SOLO_FINGERPRINT);
+    }
+
+    #[test]
+    fn solo_v3_cert_matches_solo_v3_fingerprint() {
+        use crate::firmware::SOLO_V3_ATTESTATION_CERT;
+        assert_eq!(sha256_hex(SOLO_V3_ATTESTATION_CERT), SOLO_V3_FINGERPRINT);
+    }
+
+    #[test]
+    fn emulation_cert_matches_emulation_fingerprint() {
+        use crate::firmware::EMULATION_ATTESTATION_CERT;
+        assert_eq!(sha256_hex(EMULATION_ATTESTATION_CERT), SOLO_EMULATION_FINGERPRINT);
+    }
+
+    // The firmware makes the Solo Tap and Somu certificates from the Solo 1 one. The
+    // function `device_attestation_read_cert_der` in solokeys/solo1,
+    // `targets/stm32l432/src/attestation.c` at tag 4.1.5 (lines 114-131), does this when the
+    // signature bytes at 0x2c6 match the Solo 1 certificate:
+    //   byte 0x2a2 (the first AAGUID byte): 0x89 for Tap, 0x98 for Somu,
+    //   20 bytes at 0xac (the end of notBefore and nearly all of notAfter), different for each,
+    //   66 bytes at 0x2c5 (the signature), different for each.
+    // Tap takes priority: the firmware checks `device_is_nfc()` before `tsc_sensor_exists()`.
+    // The public key is not touched.
+    const TAP_ID: [u8; 20] = [
+        0x34, 0x33, 0x38, 0x5a, 0x18, 0x0f, 0x32, 0x30, 0x36, 0x39, 0x31, 0x31, 0x31, 0x38, 0x31, 0x39, 0x32, 0x34,
+        0x33, 0x38,
+    ];
+    const TAP_SIG: [u8; 66] = [
+        0x6d, 0x7b, 0x41, 0x2b, 0xff, 0x57, 0xf0, 0x03, 0xbd, 0x5b, 0x39, 0x4a, 0xf7, 0xa9, 0x2d, 0x6d, 0xcb, 0x9e,
+        0x2d, 0x88, 0xbf, 0xb3, 0x93, 0xc5, 0x66, 0x3b, 0xd1, 0xbc, 0x34, 0xfa, 0x5c, 0x4c, 0x02, 0x20, 0x59, 0x01,
+        0x49, 0x39, 0x1b, 0xb7, 0xa9, 0x1c, 0xed, 0x49, 0x78, 0x4f, 0x92, 0xa9, 0x61, 0x14, 0xa5, 0x6e, 0x96, 0x3f,
+        0x29, 0x02, 0x93, 0xe0, 0x5d, 0xe2, 0x75, 0xd0, 0x60, 0xd9, 0x74, 0xc2,
+    ];
+    const SOMU_ID: [u8; 20] = [
+        0x35, 0x30, 0x32, 0x5a, 0x18, 0x0f, 0x32, 0x30, 0x36, 0x39, 0x31, 0x31, 0x31, 0x38, 0x31, 0x39, 0x32, 0x35,
+        0x30, 0x32,
+    ];
+    const SOMU_SIG: [u8; 66] = [
+        0x4d, 0x08, 0xc8, 0x9d, 0xc4, 0x50, 0x49, 0x70, 0x48, 0x4d, 0xd0, 0x12, 0xd9, 0x7c, 0x62, 0x5e, 0x6b, 0xd3,
+        0x84, 0xd5, 0x36, 0x42, 0xfe, 0x86, 0x8e, 0x7a, 0x23, 0x59, 0xa0, 0x20, 0xf0, 0xc5, 0x02, 0x20, 0x5f, 0x70,
+        0x93, 0x61, 0x5a, 0xe4, 0x20, 0xcf, 0xb9, 0x8a, 0xf5, 0xdd, 0x87, 0xd0, 0x48, 0x6d, 0x7d, 0x59, 0xef, 0x9e,
+        0x0e, 0x11, 0xa3, 0x8e, 0xf7, 0xe3, 0xe2, 0xf5, 0x35, 0x37, 0x99, 0x1a,
+    ];
+
+    fn firmware_patched_solo_cert(aaguid_byte: u8, id: &[u8; 20], sig: &[u8; 66]) -> Vec<u8> {
+        use crate::firmware::SOLO_ATTESTATION_CERT;
+        let mut der = SOLO_ATTESTATION_CERT.to_vec();
         assert_eq!(
-            extract_spki_fingerprint(HACKER_ATTESTATION_CERT).expect("spki extract failed"),
-            SOLO_HACKER_SPKI_FINGERPRINT
+            der[0x2c6..0x2c6 + 10],
+            [0xea, 0x09, 0x15, 0x6c, 0x86, 0x48, 0x57, 0x2a, 0xa8, 0x8d]
         );
+        der[0x2a2] = aaguid_byte;
+        der[0xac..0xac + 20].copy_from_slice(id);
+        der[0x2c5..0x2c5 + 66].copy_from_slice(sig);
+        der
     }
 
     #[test]
-    fn spki_fingerprint_differs_from_der_fingerprint() {
-        let now = time::OffsetDateTime::now_utc();
-        let (der, _) = make_test_cert_with_key(now - time::Duration::days(1), now + time::Duration::days(365));
-        let spki_fp = extract_spki_fingerprint(&der).expect("spki extract failed");
-        let der_fp = sha256_hex(&der);
-        assert_ne!(
-            spki_fp, der_fp,
-            "SPKI fingerprint must differ from full-DER fingerprint"
-        );
+    fn tap_cert_built_from_solo_cert_matches_tap_fingerprint() {
+        let der = firmware_patched_solo_cert(0x89, &TAP_ID, &TAP_SIG);
+        assert_eq!(sha256_hex(&der), SOLO_TAP_FINGERPRINT);
     }
 
     #[test]
-    fn extract_spki_fingerprint_rejects_garbage() {
-        let result = extract_spki_fingerprint(b"not a certificate at all");
-        assert!(result.is_err(), "Garbage input should return Err");
+    fn somu_cert_built_from_solo_cert_matches_somu_fingerprint() {
+        let der = firmware_patched_solo_cert(0x98, &SOMU_ID, &SOMU_SIG);
+        assert_eq!(sha256_hex(&der), SOMU_FINGERPRINT);
+    }
+
+    #[test]
+    fn hacker_cert_matches_hacker_fingerprint() {
+        use crate::firmware::HACKER_ATTESTATION_CERT;
+        assert_eq!(sha256_hex(HACKER_ATTESTATION_CERT), SOLO_HACKER_FINGERPRINT);
     }
 
     #[test]

@@ -210,7 +210,7 @@ pub fn cmd_reset(hid: &impl HidDevice) -> Result<()> {
 /// answer 0x2F.
 fn send_reset(hid: &impl HidDevice) -> Result<()> {
     let response = hid.send_recv(CTAPHID_CBOR, &[0x07u8])?;
-    solo_ctap2::check_ctap_status(&response, "reset")?;
+    ctap2::check_ctap_status(&response, "reset")?;
     Ok(())
 }
 

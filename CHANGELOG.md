@@ -58,7 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The CTAPHID transport is its own crate, `crates/solo-ctaphid`, with its own error type. `MockDevice` is available to
   other crates' tests through its `test-util` feature.
 - CBOR helpers and the CTAP2 protocol code (status codes, clientPIN, key agreement, request builders) are their own
-  crate, `crates/solo-ctap2`, with its own error type. `maybe_pin_uv_auth` is generic over the PIN callback's error
+  crate, `crates/ctap2`, with its own error type. `maybe_pin_uv_auth` is generic over the PIN callback's error
   type.
 - Solo 1 support (vendor commands, bootloader, ST DFU, firmware files, attestation fingerprints) is its own crate,
   `crates/solo1`, with its own error type. The root package is renamed `solo-cli` (library `solo_cli`) to free the
@@ -92,6 +92,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** the `--udp` flags of `key` and `program` and the `--entropy` option of `genkey`. They were accepted but
   ignored. (#106)
+- **Breaking:** `solo key verify` no longer prints the SPKI fingerprint, and its JSON output no longer has
+  `spki_fingerprint`. The SPKI value cannot tell Solo models apart, and the full-DER fingerprint already identifies
+  every known certificate. (#172)
 
 ### Fixed
 

@@ -4,8 +4,8 @@
 //! `log::set_logger` can be called once per process, so this file has its own
 //! logger and one test.
 
+use ctap2::ClientPinSession;
 use log::{Level, Log, Metadata, Record};
-use solo_ctap2::ClientPinSession;
 use std::sync::Mutex;
 
 struct Recorder;

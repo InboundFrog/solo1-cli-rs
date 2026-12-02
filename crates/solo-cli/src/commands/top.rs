@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use crate::commands::key::{sha256_file, with_suffix};
 use crate::error::{Result, SoloError};
 use crate::output::{VerifyFileOutput, write_json};
+use ctap2::authdata::{AuthenticatorData, FLAG_UP, FLAG_UV};
 use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
 use p256::pkcs8::DecodePublicKey;
 use p256::pkcs8::der::DecodePem;
 use p256::pkcs8::spki::{ObjectIdentifier, SubjectPublicKeyInfoOwned};
-use solo_ctap2::authdata::{AuthenticatorData, FLAG_UP, FLAG_UV};
 use solo1::crypto::{generate_keypair, load_signing_key, sign_firmware};
 use solo1::firmware::{create_firmware_json_versioned, firmware_bytes_to_sign_for_version, merge_hex_text};
 
@@ -797,6 +797,57 @@ K1AvWLn046q1Ik2YKVlH6a1ub/59Px9p0EYH/EJ99cnrKYqvALq666Q+Vw==\n\
                 &sig,
                 &auth,
                 &hash_of(cut),
+                SIGN_FILE_RP_ID
+            ))
+            .contains("does not match")
+        );
+    }
+
+    /// A vector made by a real key: a Solo Tap with firmware 4.1.5. The public key came from
+    /// `solo key credential create --host solokeys.dev --user vector152 --public-key-out`, the
+    /// signature and the authenticator data from `solo key sign-file`. Made on 2026-12-02 for #152;
+    /// the credential was deleted afterwards. The signature counter is 4298.
+    const REAL_FILE: &[u8] = b"solo1-cli-rs verify-file test vector (#152)\n";
+    const REAL_AUTH: &str = "1ac491d9d3712c63f7b8d6cfadf86d057d099d382246dbe9c87f133ed167881b01000010ca";
+    const REAL_SIG: &str = "304402206668a132a4864419f844ccdb3d13f26139420eefb36eefc3b743c030712db0b6022055287eccb9b008162c22c3473bcbc65bf1485ffe351795bb601a7459c7d2d14b";
+    const REAL_KEY: &str = "-----BEGIN PUBLIC KEY-----\n\
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEP5I5qek0kiSymOeIhfzQDFUgFSEe\n\
+cTEjBd0rBwJDYZ9aeGSKva2C+aYHrkctK8RoVNZxlwlb1x/+ccxI4vQRrg==\n\
+-----END PUBLIC KEY-----\n";
+
+    #[test]
+    fn real_key_vector_passes_and_a_changed_file_or_authdata_fails() {
+        let sig = hex::decode(REAL_SIG).unwrap();
+        let auth = hex::decode(REAL_AUTH).unwrap();
+        let facts = check_file_signature(REAL_KEY, &sig, &auth, &hash_of(REAL_FILE), SIGN_FILE_RP_ID).unwrap();
+        assert_eq!(
+            facts,
+            FileSignatureFacts {
+                user_verified: false,
+                sign_count: 4298
+            }
+        );
+        let mut longer = REAL_FILE.to_vec();
+        longer.push(b'x');
+        assert!(
+            err_text(check_file_signature(
+                REAL_KEY,
+                &sig,
+                &auth,
+                &hash_of(&longer),
+                SIGN_FILE_RP_ID
+            ))
+            .contains("does not match")
+        );
+        // The counter sits in bytes 33..37: a changed counter must fail the signature too.
+        let mut changed = auth;
+        changed[35] ^= 1;
+        assert!(
+            err_text(check_file_signature(
+                REAL_KEY,
+                &sig,
+                &changed,
+                &hash_of(REAL_FILE),
                 SIGN_FILE_RP_ID
             ))
             .contains("does not match")

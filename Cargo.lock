@@ -468,6 +468,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctap2"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "cbc",
+ "ciborium",
+ "hmac",
+ "icu_normalizer",
+ "log",
+ "p256",
+ "rand",
+ "sha2",
+ "solo-ctaphid",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "ctrlc"
 version = "3.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2097,6 +2115,7 @@ dependencies = [
  "base64",
  "ciborium",
  "clap",
+ "ctap2",
  "ctrlc",
  "hex",
  "hmac",
@@ -2113,31 +2132,12 @@ dependencies = [
  "serde_json",
  "serialport",
  "sha2",
- "solo-ctap2",
  "solo-ctaphid",
  "solo1",
  "solo2",
  "tempfile",
  "thiserror",
  "time",
- "zeroize",
-]
-
-[[package]]
-name = "solo-ctap2"
-version = "0.1.0"
-dependencies = [
- "aes",
- "cbc",
- "ciborium",
- "hmac",
- "icu_normalizer",
- "log",
- "p256",
- "rand",
- "sha2",
- "solo-ctaphid",
- "thiserror",
  "zeroize",
 ]
 
