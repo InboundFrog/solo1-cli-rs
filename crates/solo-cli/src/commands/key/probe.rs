@@ -3,6 +3,7 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
+use super::common::with_host_hint;
 use crate::error::{Result, SoloError};
 use crate::output::{ProbeOutput, SignFileOutput, write_json};
 use solo_ctaphid::HidDevice;
@@ -196,7 +197,7 @@ pub fn cmd_sign_file(
 
     // CTAP2 getAssertion (0x02)
     let ga_response = solo_ctap2::ctap2_call(hid, 0x02, &get_assertion_cbor)?;
-    check_ga_response(&ga_response, host, filename, &file_hash, json, out, err)
+    check_ga_response(&ga_response, host, filename, &file_hash, json, out, err).map_err(|e| with_host_hint(e, host))
 }
 
 /// SHA-256 of a file, hashed in blocks so that the file is never held in memory.
@@ -592,6 +593,31 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         cmd_sign_file(&device, &[0xab, 0xcd], SIGN_FILE_RP_ID, path, json, &mut out, &mut err).unwrap();
         (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+    }
+
+    #[test]
+    fn test_sign_file_no_credentials_hints_at_host() {
+        use solo_ctaphid::mock::MockDevice;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.bin");
+        std::fs::write(&path, b"test data\n").unwrap();
+        let device = MockDevice::new(vec![Ok(vec![0x2E])]);
+        let err = cmd_sign_file(
+            &device,
+            &[0xab],
+            "other.example",
+            &path,
+            false,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, SoloError::AuthenticatorError { code: 0x2E, .. }), "{err}");
+        let text = err.to_string();
+        assert!(
+            text.ends_with("no credentials for this id and host 'other.example'. Was it made with another --host?"),
+            "{text}"
+        );
     }
 
     /// A device that keeps the data of the last request that it got.
