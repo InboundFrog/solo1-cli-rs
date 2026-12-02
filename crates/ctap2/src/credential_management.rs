@@ -444,7 +444,7 @@ mod tests {
     /// enumerateRPsBegin: subCommand 2, protocol 1, pinUvAuthParam over `[0x02]`.
     #[test]
     fn enumerate_rps_begin_request_bytes() {
-        let token = [7u8; 32];
+        let token: [u8; 32] = rand::random();
         let dev = MockDevice::new(vec![Ok(rp_answer("a.example", Some(1)))]);
         let rps = enumerate_rps(&dev, &token).unwrap();
         assert_eq!(
@@ -464,7 +464,7 @@ mod tests {
     /// totalRPs = 2: begin, then one enumerateRPsGetNextRP (subCommand 3, no auth).
     #[test]
     fn enumerate_rps_two_sends_get_next() {
-        let token = [7u8; 32];
+        let token: [u8; 32] = rand::random();
         let dev = MockDevice::new(vec![
             Ok(rp_answer("a.example", Some(2))),
             Ok(rp_answer("b.example", None)),
