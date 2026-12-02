@@ -100,6 +100,14 @@ pub fn cbor_bytes(b: impl Into<Vec<u8>>) -> Value {
     Value::Bytes(b.into())
 }
 
+/// A `PublicKeyCredentialDescriptor`: `{"type": "public-key", "id": <credential id>}`.
+pub(crate) fn credential_descriptor(id: impl Into<Vec<u8>>) -> Value {
+    Value::Map(vec![
+        (cbor_text("type"), cbor_text("public-key")),
+        (cbor_text("id"), cbor_bytes(id)),
+    ])
+}
+
 /// Wrap an `i64` as a `Value::Integer`.
 #[must_use]
 pub fn cbor_int(i: i64) -> Value {

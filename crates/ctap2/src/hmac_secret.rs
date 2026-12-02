@@ -8,6 +8,7 @@ use zeroize::Zeroizing;
 
 use crate::authdata::{AuthenticatorData, FLAG_ED};
 use crate::cbor::{cbor_bytes, cbor_text, expect_map, find_int_key, find_text_key, int_map};
+use crate::get_assertion::build_get_assertion;
 use crate::{
     Error, Result, aes256_cbc_decrypt, aes256_cbc_encrypt, ctap2_call, ecdh_shared_secret, get_key_agreement,
     parse_cbor_map_response, pin_uv_auth,
@@ -106,23 +107,9 @@ pub fn hmac_secret_challenge_response(
     // clientDataHash is a fixed value. The device does not check it for hmac-secret.
     let client_data_hash: Vec<u8> = Sha256::digest(b"solo1_challenge_response").to_vec();
 
-    // getAssertion CBOR map:
-    //   0x01: rpId
-    //   0x02: clientDataHash
-    //   0x03: allowList  [{type: "public-key", id: credential_id}]
-    //   0x04: extensions {"hmac-secret": hmac_secret_ext}
-    let get_assertion_cbor = int_map([
-        (0x01, cbor_text(host)),
-        (0x02, cbor_bytes(client_data_hash)),
-        (
-            0x03,
-            Value::Array(vec![Value::Map(vec![
-                (cbor_text("type"), cbor_text("public-key")),
-                (cbor_text("id"), cbor_bytes(credential_id)),
-            ])]),
-        ),
-        (0x04, Value::Map(vec![(cbor_text("hmac-secret"), hmac_secret_ext)])),
-    ]);
+    // extensions (0x04): {"hmac-secret": hmac_secret_ext}
+    let extensions = Value::Map(vec![(cbor_text("hmac-secret"), hmac_secret_ext)]);
+    let get_assertion_cbor = build_get_assertion(host, &client_data_hash, credential_id, Some(extensions));
 
     on_touch();
 
@@ -391,6 +378,12 @@ mod tests {
             panic!("getAssertion request is not a map")
         };
         assert_eq!(pairs.len(), 4, "rpId, clientDataHash, allowList, extensions");
+        let keys: Vec<Value> = pairs.iter().map(|(k, _)| k.clone()).collect();
+        assert_eq!(
+            keys,
+            [1, 2, 3, 4].map(|k: i64| Value::Integer(k.into())),
+            "keys in order"
+        );
 
         assert_eq!(find_int_key(&pairs, 1), Some(&cbor_text(HOST)));
         assert_eq!(
