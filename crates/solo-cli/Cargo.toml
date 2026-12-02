@@ -15,7 +15,7 @@ name = "solo"
 path = "src/main.rs"
 
 [dependencies]
-solo-ctap2.workspace = true
+ctap2.workspace = true
 solo-ctaphid.workspace = true
 solo1.workspace = true
 solo2.workspace = true

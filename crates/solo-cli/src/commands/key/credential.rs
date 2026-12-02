@@ -1,7 +1,7 @@
 use crate::commands::key::common;
 use crate::error::{Result, SoloError};
-use solo_ctap2::cbor::{cbor_bytes, cbor_int, find_int_key, find_text_key, find_text_str, find_uint, int_map};
-use solo_ctap2::{
+use ctap2::cbor::{cbor_bytes, cbor_int, find_int_key, find_text_key, find_text_str, find_uint, int_map};
+use ctap2::{
     check_ctap_status, ctap2_call, extract_cbor_text_responses, get_info_client_pin_set, parse_cbor_map_response,
     parse_cbor_map_response_allow_empty, pin_uv_auth,
 };
@@ -240,7 +240,7 @@ struct RpCredential {
 fn public_key_pem_or_warn(cred: &RpCredential, rp_id: &str) -> Option<String> {
     use ciborium::value::Value;
     let result = match cred.public_key.as_ref()? {
-        Value::Map(pairs) => solo_ctap2::cose_pairs_to_pem(pairs).map_err(|e| e.to_string()),
+        Value::Map(pairs) => ctap2::cose_pairs_to_pem(pairs).map_err(|e| e.to_string()),
         _ => Err("it is not a CBOR map".into()),
     };
     result
@@ -553,7 +553,7 @@ mod tests {
     /// Build a credMgmt answer: status byte 0x00 and a CBOR map with int keys.
     fn answer(entries: Vec<(i64, Value)>) -> Vec<u8> {
         let mut out = vec![0x00u8];
-        ciborium::ser::into_writer(&solo_ctap2::cbor::int_map(entries), &mut out).unwrap();
+        ciborium::ser::into_writer(&ctap2::cbor::int_map(entries), &mut out).unwrap();
         out
     }
 
@@ -718,7 +718,7 @@ mod tests {
     #[test]
     fn delete_sub_command_params_uses_key_0x02() {
         use ciborium::value::Value;
-        use solo_ctap2::cbor::{cbor_bytes, int_map};
+        use ctap2::cbor::{cbor_bytes, int_map};
 
         let cred_id_bytes = vec![0u8; 70];
         let cred_descriptor = Value::Map(vec![

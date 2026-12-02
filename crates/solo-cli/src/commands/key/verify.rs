@@ -1,7 +1,7 @@
 use crate::error::{Result, SoloError};
+use ctap2::cbor::{find_int_key, find_text_key};
+use ctap2::parse_cbor_map_response;
 use sha2::{Digest, Sha256};
-use solo_ctap2::cbor::{find_int_key, find_text_key};
-use solo_ctap2::parse_cbor_map_response;
 use solo_ctaphid::HidDevice;
 
 /// Attestation data extracted from a makeCredential response.
@@ -151,15 +151,15 @@ pub fn cmd_verify(hid: &impl HidDevice, json: bool, mut out: impl std::io::Write
     let client_data_hash: Vec<u8> = Sha256::digest(b"solokeys_verify_test").to_vec();
 
     // If a PIN is set, get a PIN token and compute pinUvAuthParam.
-    let pin_uv_auth = solo_ctap2::maybe_pin_uv_auth(hid, &client_data_hash, crate::commands::key::common::prompt_pin)?;
+    let pin_uv_auth = ctap2::maybe_pin_uv_auth(hid, &client_data_hash, crate::commands::key::common::prompt_pin)?;
 
     crate::errln!("Please press the button on your Solo key");
 
     // Build a makeCredential request for rp "solokeys.com" and user "verify".
-    let cbor_request = solo_ctap2::build_make_credential("solokeys.com", "verify", &client_data_hash, pin_uv_auth, []);
+    let cbor_request = ctap2::build_make_credential("solokeys.com", "verify", &client_data_hash, pin_uv_auth, []);
 
     // CTAP2 makeCredential (0x01)
-    let response = solo_ctap2::ctap2_call(hid, 0x01, &cbor_request)?;
+    let response = ctap2::ctap2_call(hid, 0x01, &cbor_request)?;
 
     // Get the attestation from the response: certificate, authData and signature.
     let att = extract_attestation(&response)?;
@@ -261,7 +261,7 @@ mod tests {
     )]
     use super::*;
     use ciborium::value::Value;
-    use solo_ctap2::cbor::{cbor_bytes, cbor_int, cbor_text, int_map};
+    use ctap2::cbor::{cbor_bytes, cbor_int, cbor_text, int_map};
     use solo_ctaphid::mock::MockDevice;
 
     /// Build a raw makeCredential response: status 0x00 + CBOR map with

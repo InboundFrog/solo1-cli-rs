@@ -1,5 +1,5 @@
 [package]
-name = "solo-ctap2"
+name = "ctap2"
 version = "0.1.0"
 description = "CTAP2 protocol helpers (CBOR, clientPIN, key agreement) over CTAPHID"
 edition.workspace = true

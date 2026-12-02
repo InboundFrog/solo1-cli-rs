@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use crate::commands::key::{sha256_file, with_suffix};
 use crate::error::{Result, SoloError};
 use crate::output::{VerifyFileOutput, write_json};
+use ctap2::authdata::{AuthenticatorData, FLAG_UP, FLAG_UV};
 use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
 use p256::pkcs8::DecodePublicKey;
 use p256::pkcs8::der::DecodePem;
 use p256::pkcs8::spki::{ObjectIdentifier, SubjectPublicKeyInfoOwned};
-use solo_ctap2::authdata::{AuthenticatorData, FLAG_UP, FLAG_UV};
 use solo1::crypto::{generate_keypair, load_signing_key, sign_firmware};
 use solo1::firmware::{create_firmware_json_versioned, firmware_bytes_to_sign_for_version, merge_hex_text};
 

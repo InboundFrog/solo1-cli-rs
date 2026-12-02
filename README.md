@@ -32,12 +32,12 @@ The binary is `target/release/solo`. Its old name was `solo1`.
 | Crate          | Path                  | What it holds                                                                                      |
 |----------------|-----------------------|----------------------------------------------------------------------------------------------------|
 | `solo-ctaphid` | `crates/solo-ctaphid` | CTAPHID framing and the USB HID transport. Device-neutral.                                         |
-| `solo-ctap2`   | `crates/solo-ctap2`   | CBOR helpers and CTAP2 protocol code (clientPIN, key agreement, request builders). Device-neutral. |
+| `ctap2`        | `crates/ctap2`        | CBOR helpers and CTAP2 protocol code (clientPIN, key agreement, request builders). Device-neutral. |
 | `solo1`        | `crates/solo1`        | Solo 1 vendor commands, bootloader, ST DFU, firmware files and attestation fingerprints.           |
 | `solo2`        | `crates/solo2`        | Solo 2 USB IDs and admin-app vendor commands (version, uuid, locked, rng).                         |
 | `solo-cli`     | `crates/solo-cli`     | The `solo` binary: argument parsing, prompts, output, and firmware downloads.                      |
 
-The device crates build on `solo-ctaphid`. They also use `solo-ctap2` where they need CTAP2.
+The device crates build on `solo-ctaphid`. They also use `ctap2` where they need CTAP2.
 Only `solo-cli` uses the terminal or the network.
 
 ### Supported systems

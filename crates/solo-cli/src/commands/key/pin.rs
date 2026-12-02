@@ -12,7 +12,7 @@
 
 use super::tty::prompt_secret;
 use crate::error::{Result, SoloError};
-use solo_ctap2::cbor::{cbor_bytes, cbor_int, int_map};
+use ctap2::cbor::{cbor_bytes, cbor_int, int_map};
 use solo_ctaphid::HidDevice;
 
 /// Change the existing PIN (prompts for old and new PIN).
@@ -35,13 +35,13 @@ pub fn cmd_change_pin(hid: &impl HidDevice) -> Result<()> {
     let new_pin = prompt_secret("New PIN: ")?;
     let confirm_pin = prompt_secret("Confirm new PIN: ")?;
 
-    if !solo_ctap2::pins_equal_nfc(&new_pin, &confirm_pin)? {
+    if !ctap2::pins_equal_nfc(&new_pin, &confirm_pin)? {
         return Err(SoloError::ProtocolError("PINs do not match".into()));
     }
-    solo_ctap2::validate_new_pin(&new_pin)?;
+    ctap2::validate_new_pin(&new_pin)?;
 
-    let dev_pub_key = solo_ctap2::get_key_agreement(hid)?;
-    let session = solo_ctap2::ClientPinSession::new(&dev_pub_key)?;
+    let dev_pub_key = ctap2::get_key_agreement(hid)?;
+    let session = ctap2::ClientPinSession::new(&dev_pub_key)?;
 
     let pin_hash_enc = session.encrypt_pin_hash(&old_pin)?;
     let new_pin_enc = session.encrypt_pin(&new_pin)?;
@@ -60,8 +60,8 @@ pub fn cmd_change_pin(hid: &impl HidDevice) -> Result<()> {
     ]);
 
     // authenticatorClientPIN (0x06)
-    let change_pin_response = solo_ctap2::ctap2_call(hid, 0x06, &change_pin_cbor)?;
-    solo_ctap2::check_ctap_status(&change_pin_response, "changePIN")?;
+    let change_pin_response = ctap2::ctap2_call(hid, 0x06, &change_pin_cbor)?;
+    ctap2::check_ctap_status(&change_pin_response, "changePIN")?;
 
     outln!("PIN changed successfully.");
     Ok(())
@@ -85,13 +85,13 @@ pub fn cmd_set_pin(hid: &impl HidDevice) -> Result<()> {
     let new_pin = prompt_secret("New PIN: ")?;
     let confirm_pin = prompt_secret("Confirm PIN: ")?;
 
-    if !solo_ctap2::pins_equal_nfc(&new_pin, &confirm_pin)? {
+    if !ctap2::pins_equal_nfc(&new_pin, &confirm_pin)? {
         return Err(SoloError::ProtocolError("PINs do not match".into()));
     }
-    solo_ctap2::validate_new_pin(&new_pin)?;
+    ctap2::validate_new_pin(&new_pin)?;
 
-    let dev_pub_key = solo_ctap2::get_key_agreement(hid)?;
-    let session = solo_ctap2::ClientPinSession::new(&dev_pub_key)?;
+    let dev_pub_key = ctap2::get_key_agreement(hid)?;
+    let session = ctap2::ClientPinSession::new(&dev_pub_key)?;
 
     let new_pin_enc = session.encrypt_pin(&new_pin)?;
     let pin_uv_auth_param = session.authenticate(&new_pin_enc)?;
@@ -105,8 +105,8 @@ pub fn cmd_set_pin(hid: &impl HidDevice) -> Result<()> {
     ]);
 
     // authenticatorClientPIN (0x06)
-    let set_pin_response = solo_ctap2::ctap2_call(hid, 0x06, &set_pin_cbor)?;
-    solo_ctap2::check_ctap_status(&set_pin_response, "setPIN")?;
+    let set_pin_response = ctap2::ctap2_call(hid, 0x06, &set_pin_cbor)?;
+    ctap2::check_ctap_status(&set_pin_response, "setPIN")?;
 
     outln!("PIN set successfully.");
     Ok(())
