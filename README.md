@@ -346,7 +346,8 @@ hidden file `.solo-<pid>.tmp` in the output directory and then rename it. If the
 killed, or the machine stops, before the rename, that file stays. It holds the private key
 or part of it (mode 0600). List it with `ls -a <output directory>` and remove it when no
 other `solo` command is running. Until you remove it, a later run that gets the same
-process id fails with "File exists".
+process id fails with an error that names the file ("temporary file ... already exists;
+remove it if no other solo command is running").
 
 Without `--attestation-key` (and `--attestation-cert`), `mergehex` puts the default Solo Hacker
 attestation key in the output. That key is public, so the output is written as a plain file: a
