@@ -6,7 +6,6 @@ use solo_cli::device::{Key, Model};
 use solo_cli::errln;
 use solo_cli::error;
 use solo_cli::outln;
-use solo_cli::output;
 
 fn main() {
     let cli = Cli::parse();
@@ -102,7 +101,7 @@ fn run(cli: Cli) -> error::Result<()> {
         }
 
         Commands::Ls { json } => {
-            top::cmd_ls(json)?;
+            top::cmd_ls(json, std::io::stdout())?;
         }
 
         Commands::Key(key_args) => {
@@ -220,11 +219,7 @@ fn run_key_command(
         KeyCommands::Rng { command } => match command {
             RngCommands::Hexbytes { num } => {
                 let hex = key::cmd_rng_hexbytes(hid, num)?;
-                if json {
-                    output::print_json(&output::RngOutput { bytes: hex })?;
-                } else {
-                    outln!("{hex}");
-                }
+                key::write_rng_hex(hex, json, out)?;
             }
             RngCommands::Raw => {
                 key::cmd_rng_raw(hid)?;
@@ -239,13 +234,13 @@ fn run_key_command(
             challenge,
             host,
         } => {
-            key::cmd_challenge_response(hid, &credential_id, &challenge, &host, json)?;
+            key::cmd_challenge_response(hid, &credential_id, &challenge, &host, json, out)?;
         }
 
         KeyCommands::Verify => {
             // Only Solo 1 attestation fingerprints are known.
             key.require(Model::Solo1, "key verify")?;
-            key::cmd_verify(hid, json)?;
+            key::cmd_verify(hid, json, out)?;
         }
 
         KeyCommands::Version => match key.model {
@@ -305,7 +300,7 @@ fn run_key_command(
                 key::credential::cmd_credential_info(hid, json, out)?;
             }
             CredentialCommands::Ls => {
-                key::credential::cmd_credential_ls(hid, json)?;
+                key::credential::cmd_credential_ls(hid, json, out)?;
             }
             CredentialCommands::Rm {
                 credential_id,

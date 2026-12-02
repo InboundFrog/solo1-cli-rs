@@ -1,6 +1,6 @@
 use super::common::with_host_hint;
 use crate::error::{Result, SoloError};
-use crate::output::{MakeCredentialOutput, print_json, write_json};
+use crate::output::{MakeCredentialOutput, write_json};
 use p256::elliptic_curve::Generate;
 use sha2::{Digest, Sha256};
 use solo_ctap2::authdata::{AuthenticatorData, FLAG_AT, FLAG_ED};
@@ -261,6 +261,7 @@ pub fn cmd_challenge_response(
     challenge: &str,
     host: &str,
     json: bool,
+    out: impl Write,
 ) -> Result<()> {
     use ciborium::value::Value;
     use sha2::Digest as _;
@@ -301,8 +302,21 @@ pub fn cmd_challenge_response(
     // ── Step 8: Parse authData from getAssertion response ────────────────────
     let ga_pairs = parse_cbor_map_response(&ga_response, "getAssertion").map_err(|e| with_host_hint(e.into(), host))?;
 
+    finish_challenge_response(&ga_pairs, &shared_secret, json, out)
+}
+
+/// Read the hmac-secret output from the parsed getAssertion response, decrypt it
+/// with `shared_secret` and write it to `out` as hex (or as JSON).
+fn finish_challenge_response(
+    ga_pairs: &[(ciborium::value::Value, ciborium::value::Value)],
+    shared_secret: &[u8; 32],
+    json: bool,
+    mut out: impl Write,
+) -> Result<()> {
+    use ciborium::value::Value;
+
     // authData is at key 0x02 in the getAssertion response
-    let Some(Value::Bytes(auth_data)) = find_int_key(&ga_pairs, 0x02) else {
+    let Some(Value::Bytes(auth_data)) = find_int_key(ga_pairs, 0x02) else {
         return Err(SoloError::MalformedResponse(
             "getAssertion response missing authData (key 0x02)".into(),
         ));
@@ -333,7 +347,7 @@ pub fn cmd_challenge_response(
     };
 
     // ── Step 8 (cont): Decrypt the hmac-secret output ────────────────────────
-    let hmac_output = decrypt_hmac_secret(&shared_secret, &hmac_secret_enc)?;
+    let hmac_output = decrypt_hmac_secret(shared_secret, &hmac_secret_enc)?;
 
     // ── Step 9: Print the HMAC output as hex ────────────────────────────────
     let hmac_output_hex = hex::encode(
@@ -343,11 +357,14 @@ pub fn cmd_challenge_response(
     );
     if json {
         use crate::output::ChallengeResponseOutput;
-        return print_json(&ChallengeResponseOutput {
-            hmac_output: hmac_output_hex,
-        });
+        return write_json(
+            &mut out,
+            &ChallengeResponseOutput {
+                hmac_output: hmac_output_hex,
+            },
+        );
     }
-    outln!("{hmac_output_hex}");
+    outln!(out, "{hmac_output_hex}");
 
     Ok(())
 }
@@ -774,6 +791,42 @@ mod tests {
         );
     }
 
+    /// A getAssertion answer whose hmac-secret output is `plain`, encrypted with `secret`.
+    fn assertion_pairs(secret: &[u8; 32], plain: &[u8]) -> Vec<(Value, Value)> {
+        let enc = aes256_cbc_encrypt(secret, plain).unwrap();
+        let mut auth_data = vec![0x11; 32]; // rpIdHash
+        auth_data.push(FLAG_ED);
+        auth_data.extend_from_slice(&[0, 0, 0, 1]); // signCount
+        ciborium::ser::into_writer(
+            &Value::Map(vec![(cbor_text("hmac-secret"), cbor_bytes(enc))]),
+            &mut auth_data,
+        )
+        .unwrap();
+        vec![(Value::Integer(2u64.into()), cbor_bytes(auth_data))]
+    }
+
+    #[test]
+    fn test_finish_challenge_response_text_and_json() {
+        use rand::TryRng;
+
+        let secret: [u8; 32] = rand::random();
+        let mut plain: Vec<u8> = vec![0u8; 32];
+        rand::rng().try_fill_bytes(&mut plain);
+
+        let pairs = assertion_pairs(&secret, &plain);
+        let hex = hex::encode(&plain);
+
+        let mut out = Vec::new();
+        finish_challenge_response(&pairs, &secret, false, &mut out).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), format!("{hex}\n"));
+
+        let mut out = Vec::new();
+        finish_challenge_response(&pairs, &secret, true, &mut out).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v, serde_json::json!({ "hmac_output": hex }));
+        assert_eq!(out.last(), Some(&b'\n'));
+    }
+
     #[test]
     fn test_challenge_response_no_credentials_hints_at_host() {
         use p256::elliptic_curve::Generate;
@@ -789,7 +842,8 @@ mod tests {
         )
         .unwrap();
         let device = MockDevice::new(vec![Ok(ka), Ok(vec![0x2E])]);
-        let err = cmd_challenge_response(&device, &[0xab], "secret", "other.example", false).unwrap_err();
+        let err =
+            cmd_challenge_response(&device, &[0xab], "secret", "other.example", false, std::io::sink()).unwrap_err();
         assert!(matches!(err, SoloError::AuthenticatorError { code: 0x2E, .. }), "{err}");
         let text = err.to_string();
         assert!(

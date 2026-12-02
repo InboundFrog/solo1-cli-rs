@@ -4,6 +4,19 @@ use crate::error::{Result, SoloError};
 use solo_ctaphid::HidDevice;
 use solo1::protocol::CMD_RNG;
 
+/// Write the hex string from [`cmd_rng_hexbytes`] to `out`, as text or as JSON.
+///
+/// # Errors
+/// Returns an error if serializing or writing the output fails.
+pub fn write_rng_hex(hex: String, json: bool, mut out: impl Write) -> Result<()> {
+    if json {
+        crate::output::write_json(&mut out, &crate::output::RngOutput { bytes: hex })
+    } else {
+        outln!(out, "{hex}");
+        Ok(())
+    }
+}
+
 /// Get `n` random bytes from the device and return them as a hex string.
 ///
 /// The RNG vendor command is 0x60 on both Solo 1 and Solo 2. Solo 1 honours
@@ -192,6 +205,21 @@ mod tests {
         let device = MockDevice::new(vec![Ok(vec![1, 2, 3])]);
         let mut out = FailWriter(std::io::ErrorKind::PermissionDenied);
         assert!(stream_rng(&device, &mut out).is_err());
+    }
+
+    // ── write_rng_hex ────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_write_rng_hex_text_and_json() {
+        let mut out = Vec::new();
+        write_rng_hex("0a1b".into(), false, &mut out).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "0a1b\n");
+
+        let mut out = Vec::new();
+        write_rng_hex("0a1b".into(), true, &mut out).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v, serde_json::json!({ "bytes": "0a1b" }));
+        assert_eq!(out.last(), Some(&b'\n'));
     }
 
     // ── cmd_rng_hexbytes ─────────────────────────────────────────────────────
