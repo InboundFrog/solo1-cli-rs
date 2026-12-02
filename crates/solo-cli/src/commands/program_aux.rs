@@ -1,6 +1,6 @@
 //! `program aux` subcommands: bootloader mode switching, bootloader version, reboot, DFU mode.
 use crate::error::Result;
-use solo_ctaphid::HidDevice;
+use ctaphid::HidDevice;
 use solo1::bootloader::{bootloader_cmd, build_bootloader_packet};
 use solo1::dfu::DfuDevice;
 use solo1::protocol::{CMD_BOOT, CMD_ENTER_BOOT, CMD_ENTER_DFU, CMD_ENTER_ST_BOOT, CMD_REBOOT, CMD_VERSION};
@@ -69,7 +69,7 @@ pub fn cmd_enter_dfu(hid: &impl HidDevice) -> Result<()> {
         }
         // Only CTAPHID error 01 (invalid command) means normal firmware, as in the reference
         // tool's `is_solo_bootloader`. Any other error is passed on.
-        Err(solo1::Error::Transport(solo_ctaphid::Error::Ctaphid(CTAPHID_ERR_INVALID_CMD))) => {
+        Err(solo1::Error::Transport(ctaphid::Error::Ctaphid(CTAPHID_ERR_INVALID_CMD))) => {
             log::debug!("bootloader version query got invalid command, so the key runs normal firmware");
             hid.send(CMD_ENTER_ST_BOOT, &[])?;
             CMD_ENTER_ST_BOOT
@@ -82,7 +82,7 @@ pub fn cmd_enter_dfu(hid: &impl HidDevice) -> Result<()> {
                 return Err(refused(sent, &format!("bootloader status 0x{status:02X}")));
             }
         }
-        Err(solo_ctaphid::Error::Ctaphid(code)) => return Err(refused(sent, &format!("CTAPHID error {code:02x}"))),
+        Err(ctaphid::Error::Ctaphid(code)) => return Err(refused(sent, &format!("CTAPHID error {code:02x}"))),
         Err(e) => log::debug!("no refusal read after enter-dfu ({e}); taking it as the key having jumped"),
     }
     crate::errln!("Entering ST DFU mode...");
@@ -176,16 +176,16 @@ mod tests {
     struct Recorder {
         version: Option<Vec<u8>>,
         /// If set, the next `send_recv` fails with this error instead of using `version`.
-        query_err: RefCell<Option<solo_ctaphid::Error>>,
+        query_err: RefCell<Option<ctaphid::Error>>,
         send_fails: bool,
         /// What `recv_timeout` returns; `None` means a timeout.
-        reply: RefCell<Option<solo_ctaphid::Result<Vec<u8>>>>,
+        reply: RefCell<Option<ctaphid::Result<Vec<u8>>>>,
         sent: RefCell<Vec<(u8, Vec<u8>)>>,
         queried: RefCell<Vec<(u8, Vec<u8>)>>,
     }
 
     impl HidDevice for Recorder {
-        fn send_recv(&self, cmd: u8, data: &[u8]) -> solo_ctaphid::Result<Vec<u8>> {
+        fn send_recv(&self, cmd: u8, data: &[u8]) -> ctaphid::Result<Vec<u8>> {
             self.queried.borrow_mut().push((cmd, data.to_vec()));
             if let Some(e) = self.query_err.borrow_mut().take() {
                 return Err(e);
@@ -193,23 +193,20 @@ mod tests {
             // A 4.1.5 firmware key answers the query with CTAPHID error 01 (invalid command).
             self.version
                 .clone()
-                .ok_or(solo_ctaphid::Error::Ctaphid(CTAPHID_ERR_INVALID_CMD))
+                .ok_or(ctaphid::Error::Ctaphid(CTAPHID_ERR_INVALID_CMD))
         }
 
-        fn send(&self, cmd: u8, data: &[u8]) -> solo_ctaphid::Result<()> {
+        fn send(&self, cmd: u8, data: &[u8]) -> ctaphid::Result<()> {
             self.sent.borrow_mut().push((cmd, data.to_vec()));
             if self.send_fails {
-                Err(solo_ctaphid::Error::Device("send failed".into()))
+                Err(ctaphid::Error::Device("send failed".into()))
             } else {
                 Ok(())
             }
         }
 
-        fn recv_timeout(&self, _cmd: u8, _timeout: Duration) -> solo_ctaphid::Result<Vec<u8>> {
-            self.reply
-                .borrow_mut()
-                .take()
-                .unwrap_or(Err(solo_ctaphid::Error::Timeout))
+        fn recv_timeout(&self, _cmd: u8, _timeout: Duration) -> ctaphid::Result<Vec<u8>> {
+            self.reply.borrow_mut().take().unwrap_or(Err(ctaphid::Error::Timeout))
         }
     }
 
@@ -233,13 +230,13 @@ mod tests {
     #[test]
     fn enter_dfu_other_query_error_is_returned_and_nothing_sent() {
         let dev = recorder(false, false);
-        *dev.query_err.borrow_mut() = Some(solo_ctaphid::Error::Ctaphid(0x06));
+        *dev.query_err.borrow_mut() = Some(ctaphid::Error::Ctaphid(0x06));
         let e = cmd_enter_dfu(&dev).unwrap_err();
         assert_eq!(e.to_string(), "Protocol error: CTAPHID error: 06");
         assert!(dev.sent.borrow().is_empty());
 
         let dev = recorder(false, false);
-        *dev.query_err.borrow_mut() = Some(solo_ctaphid::Error::Timeout);
+        *dev.query_err.borrow_mut() = Some(ctaphid::Error::Timeout);
         assert!(matches!(
             cmd_enter_dfu(&dev).unwrap_err(),
             crate::error::SoloError::Timeout
@@ -273,7 +270,7 @@ mod tests {
     #[test]
     fn enter_dfu_firmware_error_reply_is_refusal() {
         let dev = recorder(false, false);
-        *dev.reply.borrow_mut() = Some(Err(solo_ctaphid::Error::Ctaphid(CTAPHID_ERR_INVALID_CMD)));
+        *dev.reply.borrow_mut() = Some(Err(ctaphid::Error::Ctaphid(CTAPHID_ERR_INVALID_CMD)));
         let e = cmd_enter_dfu(&dev).unwrap_err().to_string();
         assert!(e.contains("refused to enter ST DFU mode"), "{e}");
         assert!(e.contains("CTAPHID error 01"), "{e}");
@@ -292,7 +289,7 @@ mod tests {
     #[test]
     fn enter_dfu_other_read_error_counts_as_jumped() {
         let dev = recorder(true, false);
-        *dev.reply.borrow_mut() = Some(Err(solo_ctaphid::Error::Device("gone".into())));
+        *dev.reply.borrow_mut() = Some(Err(ctaphid::Error::Device("gone".into())));
         cmd_enter_dfu(&dev).unwrap();
     }
 

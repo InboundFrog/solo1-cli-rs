@@ -4,7 +4,7 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum Error {
     #[error(transparent)]
-    Transport(#[from] solo_ctaphid::Error),
+    Transport(#[from] ctaphid::Error),
 
     /// The key answered a step with a non-zero CTAP2 status. `step` is the name the caller gave
     /// to [`check_ctap_status`](crate::check_ctap_status), for example `"setPIN"`.

@@ -3,7 +3,7 @@ use std::time::Instant;
 use crate::commands::key::common;
 use crate::error::{Result, SoloError};
 use crate::output::{PingOutput, Solo1VersionOutput, write_json};
-use solo_ctaphid::{CTAPHID_CBOR, CTAPHID_PING, CTAPHID_WINK, HidDevice};
+use ctaphid::{CTAPHID_CBOR, CTAPHID_PING, CTAPHID_WINK, HidDevice};
 use solo1::firmware::FirmwareVersion;
 use solo1::protocol::{CMD_GET_VERSION, CMD_KEYBOARD};
 use std::io::Write;
@@ -246,7 +246,7 @@ mod tests {
     )]
     use super::*;
     use crate::error::SoloError;
-    use solo_ctaphid::mock::MockDevice;
+    use ctaphid::mock::MockDevice;
 
     #[test]
     fn ping_payload_text_hex_default() {

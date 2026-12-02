@@ -7,13 +7,13 @@ license.workspace = true
 publish = false
 
 [dependencies]
-solo-ctaphid.workspace = true
+ctaphid.workspace = true
 
 hex.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-solo-ctaphid = { workspace = true, features = ["test-util"] }
+ctaphid = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

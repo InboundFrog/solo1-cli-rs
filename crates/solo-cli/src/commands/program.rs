@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::commands::restart::wait_for_normal_key;
 use crate::error::{Result, SoloError};
-use solo_ctaphid::HidDevice;
+use ctaphid::HidDevice;
 use solo1::bootloader;
 use solo1::dfu::DfuDevice;
 use solo1::firmware::{self, FirmwareJson, FirmwareVersion, check_application_range, check_flash_range};
@@ -186,7 +186,7 @@ pub fn cmd_program_dfu(firmware_hex: &Path, serial: Option<&str>, bypass_strict_
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
-    use solo_ctaphid::mock::MockDevice;
+    use ctaphid::mock::MockDevice;
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -203,14 +203,14 @@ mod tests {
     }
 
     impl HidDevice for DropFlag {
-        fn recv_timeout(&self, _cmd: u8, _timeout: std::time::Duration) -> solo_ctaphid::Result<Vec<u8>> {
-            Err(solo_ctaphid::Error::Timeout)
+        fn recv_timeout(&self, _cmd: u8, _timeout: std::time::Duration) -> ctaphid::Result<Vec<u8>> {
+            Err(ctaphid::Error::Timeout)
         }
 
-        fn send_recv(&self, cmd: u8, data: &[u8]) -> solo_ctaphid::Result<Vec<u8>> {
+        fn send_recv(&self, cmd: u8, data: &[u8]) -> ctaphid::Result<Vec<u8>> {
             self.inner.send_recv(cmd, data)
         }
-        fn send(&self, cmd: u8, data: &[u8]) -> solo_ctaphid::Result<()> {
+        fn send(&self, cmd: u8, data: &[u8]) -> ctaphid::Result<()> {
             self.inner.send(cmd, data)
         }
     }
@@ -224,11 +224,11 @@ mod tests {
     }
 
     /// Replies for: bootloader version, one write, done. The first byte is the status.
-    fn good_replies() -> Vec<solo_ctaphid::Result<Vec<u8>>> {
+    fn good_replies() -> Vec<ctaphid::Result<Vec<u8>>> {
         vec![Ok(vec![0, 3, 0, 0]), Ok(vec![0]), Ok(vec![0])]
     }
 
-    fn device(replies: Vec<solo_ctaphid::Result<Vec<u8>>>) -> (DropFlag, Rc<Cell<bool>>) {
+    fn device(replies: Vec<ctaphid::Result<Vec<u8>>>) -> (DropFlag, Rc<Cell<bool>>) {
         let dropped = Rc::new(Cell::new(false));
         let dev = DropFlag {
             inner: MockDevice::new(replies),

@@ -10,7 +10,7 @@ use crate::{
     Error, Result, build_make_credential, cose_key_pem_from_trailing, ctap2_call, maybe_pin_uv_auth,
     parse_cbor_map_response,
 };
-use solo_ctaphid::HidDevice;
+use ctaphid::HidDevice;
 
 /// A credential that the key created.
 #[derive(Debug, PartialEq, Eq)]
@@ -136,8 +136,8 @@ mod tests {
         clippy::panic
     )]
     use super::*;
+    use ctaphid::mock::MockDevice;
     use p256::pkcs8::DecodePublicKey as _;
-    use solo_ctaphid::mock::MockDevice;
     use std::cell::Cell;
 
     const HOST: &str = "example.com";
@@ -289,7 +289,7 @@ mod tests {
 
         let requests = device.requests.borrow();
         let (cmd, data) = requests.get(1).unwrap();
-        assert_eq!(*cmd, solo_ctaphid::CTAPHID_CBOR);
+        assert_eq!(*cmd, ctaphid::CTAPHID_CBOR);
         assert_eq!(data[0], 0x01, "makeCredential command byte");
         let Value::Map(pairs) = ciborium::de::from_reader::<Value, _>(&data[1..]).unwrap() else {
             panic!("request is not a map");

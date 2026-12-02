@@ -1,5 +1,5 @@
 use crate::error::{Result, SoloError};
-use solo_ctaphid::HidDevice;
+use ctaphid::HidDevice;
 use zeroize::Zeroizing;
 
 /// Tell whether a key with this USB product name is in the bootloader.

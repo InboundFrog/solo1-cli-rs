@@ -6,7 +6,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use solo_ctaphid::{DeviceFilter, HidDeviceInfo, HidTransport, list_devices};
+use ctaphid::{DeviceFilter, HidDeviceInfo, HidTransport, list_devices};
 
 use crate::error::{Result, SoloError};
 

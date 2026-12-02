@@ -1,9 +1,9 @@
 //! The hmac-secret challenge-response: getAssertion (0x02) with the `hmac-secret` extension.
 
 use ciborium::value::Value;
+use ctaphid::HidDevice;
 use p256::elliptic_curve::Generate;
 use sha2::{Digest, Sha256};
-use solo_ctaphid::HidDevice;
 use zeroize::Zeroizing;
 
 use crate::authdata::{AuthenticatorData, FLAG_ED};
@@ -184,7 +184,7 @@ mod tests {
         clippy::arithmetic_side_effects
     )]
     use super::*;
-    use solo_ctaphid::mock::MockDevice;
+    use ctaphid::mock::MockDevice;
 
     /// Extract a `Value::Bytes` payload from the CBOR extension map by integer key.
     fn bytes_at(pairs: &[(Value, Value)], key: i64) -> Option<Vec<u8>> {
@@ -385,7 +385,7 @@ mod tests {
         let requests = device.requests.borrow();
         assert_eq!(requests.len(), 2, "getKeyAgreement, then getAssertion");
         let (cmd, data) = &requests[1];
-        assert_eq!(*cmd, solo_ctaphid::CTAPHID_CBOR);
+        assert_eq!(*cmd, ctaphid::CTAPHID_CBOR);
         assert_eq!(data[0], 0x02, "getAssertion command byte");
         let Value::Map(pairs) = ciborium::de::from_reader::<Value, _>(&data[1..]).unwrap() else {
             panic!("getAssertion request is not a map")

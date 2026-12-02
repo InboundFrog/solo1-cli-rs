@@ -1,7 +1,7 @@
 //! CTAP2 protocol helpers: CBOR encoding, status codes, clientPIN
 //! (PIN/UV Auth Protocol One), key agreement, and request builders.
 //!
-//! Device-neutral; runs over any [`solo_ctaphid::HidDevice`].
+//! Device-neutral; runs over any [`ctaphid::HidDevice`].
 pub mod authdata;
 pub mod cbor;
 pub mod client_pin;
@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::cbor::{cbor_bytes, cbor_int, cbor_text, find_int_key, find_uint, int_map};
-use solo_ctaphid::{CTAPHID_CBOR, HidDevice};
+use ctaphid::{CTAPHID_CBOR, HidDevice};
 
 /// Map a CTAP2 status byte to a human-readable description.
 #[must_use]
@@ -1037,7 +1037,7 @@ mod tests {
     /// With no PIN set, `maybe_pin_uv_auth` must not ask for one.
     #[test]
     fn test_maybe_pin_uv_auth_skips_prompt_without_pin() {
-        use solo_ctaphid::mock::MockDevice;
+        use ctaphid::mock::MockDevice;
         let device = MockDevice::new(vec![Ok(get_info_response(false))]);
         let auth = maybe_pin_uv_auth::<Error>(&device, b"msg", || {
             panic!("PIN callback must not run when no PIN is set")
@@ -1059,7 +1059,7 @@ mod tests {
                 Self::Ctap(e)
             }
         }
-        use solo_ctaphid::mock::MockDevice;
+        use ctaphid::mock::MockDevice;
         let device = MockDevice::new(vec![Ok(get_info_response(true))]);
         let err = maybe_pin_uv_auth(&device, b"msg", || Err(CallerError::Cancelled)).unwrap_err();
         assert!(matches!(err, CallerError::Cancelled));
@@ -1069,7 +1069,7 @@ mod tests {
         let err = maybe_pin_uv_auth(&device, b"msg", || Err(CallerError::Cancelled)).unwrap_err();
         assert!(matches!(
             err,
-            CallerError::Ctap(Error::Transport(solo_ctaphid::Error::Timeout))
+            CallerError::Ctap(Error::Transport(ctaphid::Error::Timeout))
         ));
     }
 
@@ -1176,11 +1176,11 @@ mod tests {
     }
 
     /// A getKeyAgreement response carrying the given COSE key.
-    fn key_agreement_device(cose: &[u8]) -> solo_ctaphid::mock::MockDevice {
+    fn key_agreement_device(cose: &[u8]) -> ctaphid::mock::MockDevice {
         let key: Value = ciborium::de::from_reader(cose).unwrap();
         let mut resp = vec![0x00];
         ciborium::ser::into_writer(&Value::Map(vec![(Value::Integer(1.into()), key)]), &mut resp).unwrap();
-        solo_ctaphid::mock::MockDevice::new(vec![Ok(resp)])
+        ctaphid::mock::MockDevice::new(vec![Ok(resp)])
     }
 
     #[test]
@@ -1228,7 +1228,7 @@ mod tests {
         ]);
         let mut response = vec![0u8];
         ciborium::ser::into_writer(&map, &mut response).unwrap();
-        let info = get_device_info(&solo_ctaphid::mock::MockDevice::new(vec![Ok(response)])).unwrap();
+        let info = get_device_info(&ctaphid::mock::MockDevice::new(vec![Ok(response)])).unwrap();
         assert_eq!(info.versions, ["FIDO_2_0"]);
         assert_eq!(info.extensions.len(), 0);
         assert_eq!(info.aaguid, vec![0xAB; 16]);
