@@ -237,7 +237,7 @@ fn run_key_command(
             challenge,
             host,
         } => {
-            key::cmd_challenge_response(hid, &credential_id, &challenge, &host, json)?;
+            key::cmd_challenge_response(hid, &credential_id, &challenge, &host, json, out)?;
         }
 
         KeyCommands::Verify => {
