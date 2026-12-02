@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `solo key set-pin`, `change-pin`, the commands that ask for the PIN (`credential create`, `credential ls`,
+  `credential rm`, `verify`) and `challenge-response` now refuse a device key agreement key that is not EC2 (kty 2) on
+  P-256 (crv 1). Its `alg` is not checked. (#214)
 - `key rng hexbytes N` keeps reading until it has N bytes (Solo 2 returns a fixed 57 per request) and errors on an empty
   response.
 - Split the device-neutral CTAPHID transport from Solo 1 vendor commands: the `HidDevice` trait no longer has
