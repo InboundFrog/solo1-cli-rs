@@ -38,7 +38,9 @@ fn check_restart_version(tag: Option<&str>, reported: &FirmwareVersion) -> Resul
 /// Update the device firmware.
 ///
 /// After the key enters the bootloader, this reconnects to the same serial
-/// number (if given) and keeps trying for up to `timeout`.
+/// number and keeps trying for up to `timeout`. The caller passes the serial of `hid` when
+/// `--serial` is absent (see `serial_for_reopen`), so a second key plugged in during the update
+/// cannot make the reopens ambiguous.
 ///
 /// # Errors
 /// Returns an error if the firmware cannot be loaded from the given file or
@@ -58,10 +60,10 @@ pub fn cmd_update(
 
     let mut release_tag = None;
     let fw_json = if let Some(path) = firmware_file {
-        eprintln!("Loading firmware from {}", path.display());
+        crate::errln!("Loading firmware from {}", path.display());
         FirmwareJson::from_file(path)?
     } else {
-        eprintln!("Fetching latest firmware from GitHub...");
+        crate::errln!("Fetching latest firmware from GitHub...");
         let release = fetch_latest_release(FIRMWARE_RELEASES_REPO)?;
         outln!("Latest release: {}", release.tag_name);
         release_tag = Some(release.tag_name.clone());
@@ -69,7 +71,7 @@ pub fn cmd_update(
             .find_asset(is_firmware_asset)
             .ok_or_else(|| SoloError::FirmwareError("No firmware JSON in release".into()))?;
         asset.check_size()?;
-        eprintln!("Downloading: {}", asset.name);
+        crate::errln!("Downloading: {}", asset.name);
         let bytes = download_url(&asset.browser_download_url)?;
         let json_str = String::from_utf8(bytes)
             .map_err(|e| SoloError::FirmwareError(format!("Firmware JSON UTF-8 error: {e}")))?;
@@ -114,12 +116,12 @@ fn run_update<B: HidDevice, E: std::fmt::Display + Into<SoloError>>(
 
     // Enter bootloader mode. CMD_ENTER_BOOT (0x51) is a direct firmware vendor command —
     // not wrapped in CMD_BOOT. Device reboots immediately so no response is expected.
-    eprintln!("Entering bootloader mode...");
+    crate::errln!("Entering bootloader mode...");
     let _ = hid.send(CMD_ENTER_BOOT, &[]);
 
     // Reconnect in bootloader mode. The device needs time to re-enumerate; the old firmware
     // has the same VID/PID, so wait before the first open.
-    eprintln!("Reconnecting...");
+    crate::errln!("Reconnecting...");
     std::thread::sleep(settle);
     let bl_hid = retry_open(RECONNECT_INTERVAL, timeout, open, |msg, level| {
         log::log!(level, "Could not reconnect yet: {msg}. Trying again...");
@@ -147,7 +149,7 @@ fn run_update<B: HidDevice, E: std::fmt::Display + Into<SoloError>>(
     // The key is about to restart. An open handle to the old device is of no use and may
     // get in the way of the next open on some systems.
     drop(bl_hid);
-    eprintln!("Waiting for the key to restart...");
+    crate::errln!("Waiting for the key to restart...");
     let version = wait()?;
     outln!("The key restarted with firmware {version}.");
     check_restart_version(release_tag, &version)?;

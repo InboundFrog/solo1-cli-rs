@@ -15,7 +15,7 @@ use icu_normalizer::ComposingNormalizerBorrowed;
 use p256::Sec1Point as EncodedPoint;
 use p256::elliptic_curve::Generate;
 use sha2::{Digest as _, Sha256};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::cbor::{cbor_bytes, cbor_int, cbor_text, find_int_key, find_text_key, int_map};
 use solo_ctaphid::{CTAPHID_CBOR, HidDevice};
@@ -109,11 +109,13 @@ pub fn aes256_cbc_encrypt(key: &[u8; 32], data: &[u8]) -> Result<Vec<u8>> {
 ///
 /// # Errors
 /// Returns [`Error::Crypto`] if `data` is empty or not a multiple of the 16-byte AES block size.
-pub fn aes256_cbc_decrypt(key: &[u8; 32], data: &[u8]) -> Result<Vec<u8>> {
+pub fn aes256_cbc_decrypt(key: &[u8; 32], data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
     let mut blocks = to_aes_blocks(data)?;
     Aes256CbcDec::new(key.into(), &CTAP2_AES_IV.into()).decrypt_blocks(&mut blocks);
-    Ok(from_aes_blocks(&blocks))
+    let out = Zeroizing::new(from_aes_blocks(&blocks));
+    aes::Block::slice_as_flattened_mut(&mut blocks).zeroize();
+    Ok(out)
 }
 
 fn to_aes_blocks(data: &[u8]) -> Result<Vec<aes::Block>> {
@@ -130,7 +132,7 @@ fn to_aes_blocks(data: &[u8]) -> Result<Vec<aes::Block>> {
 }
 
 fn from_aes_blocks(blocks: &[aes::Block]) -> Vec<u8> {
-    blocks.iter().flat_map(|b| b.as_slice().iter().copied()).collect()
+    aes::Block::slice_as_flattened(blocks).to_vec()
 }
 
 /// Query CTAP2 getInfo (0x04) and return whether a PIN has been set on the device.
@@ -270,7 +272,8 @@ pub fn find_key_agreement_response(response_pairs: &[(Value, Value)]) -> Result<
 /// Extract a byte-valued coordinate from a COSE key map by its integer key.
 ///
 /// # Errors
-/// Returns an error if the key is missing from the COSE map or its value is not a byte string.
+/// Returns [`Error::Protocol`] if the key is missing from the COSE map or its value is not a
+/// byte string.
 #[inline]
 pub fn extract_cose_coord(cose_pairs: &[(Value, Value)], key: i64) -> Result<Vec<u8>> {
     crate::cbor::require_bytes(cose_pairs, key, "COSE key")
@@ -282,8 +285,9 @@ pub fn extract_cose_coord(cose_pairs: &[(Value, Value)], key: i64) -> Result<Vec
 /// assembles the uncompressed SEC1 point.
 ///
 /// # Errors
-/// Returns [`Error::MalformedResponse`] if the x (-2) or y (-3) coordinates are missing,
-/// are not 32 bytes, or do not form a valid P-256 public key.
+/// Returns [`Error::Protocol`] if the x (-2) or y (-3) coordinate is missing or is not a byte
+/// string. Returns [`Error::MalformedResponse`] if a coordinate is not 32 bytes, or if the
+/// coordinates do not form a valid P-256 public key.
 pub fn cose_to_public_key(cose_pairs: &[(Value, Value)]) -> Result<p256::PublicKey> {
     let dev_x = extract_cose_coord(cose_pairs, -2)?;
     let dev_y = extract_cose_coord(cose_pairs, -3)?;
@@ -329,8 +333,9 @@ fn require_cose_int(what: &str, pairs: &[(Value, Value)], key: i64, name: &str, 
 /// # Errors
 /// Returns [`Error::MalformedResponse`] if the first CBOR value is missing, is not a
 /// map, `kty` (1) is not 2 (EC2), `alg` (3) is not -7 (ES256) or `crv` (-1) is not 1
-/// (P-256) (also when one of them is missing), or the key length is wrong.
-/// A missing coordinate gives [`Error::Protocol`].
+/// (P-256) (also when one of them is missing). It also returns it for the errors of
+/// [`cose_to_public_key`] that use it: a coordinate that is not 32 bytes, or a point that is
+/// not a valid P-256 public key. A missing or non-bytes coordinate gives [`Error::Protocol`].
 /// [`Error::Crypto`] is returned if the PEM encoding fails.
 pub fn cose_key_pem_from_trailing(trailing: &[u8]) -> Result<String> {
     let value: Value = ciborium::de::from_reader(trailing)
@@ -363,7 +368,7 @@ pub fn cose_pairs_to_pem(pairs: &[(Value, Value)]) -> Result<String> {
 /// Perform ECDH against `dev_pub_key` with the given platform scalar.
 ///
 /// Returns the PIN/UV Auth Protocol One shared secret (SHA-256 of the ECDH
-/// x-coordinate) together with the platform public key wrapped as a `COSE_Key`
+/// x-coordinate, wiped on drop) together with the platform public key wrapped as a `COSE_Key`
 /// CBOR map suitable for the `keyAgreement` request field.
 ///
 /// Production callers must use a freshly generated random scalar (see
@@ -376,9 +381,13 @@ pub fn cose_pairs_to_pem(pairs: &[(Value, Value)]) -> Result<String> {
 pub fn ecdh_shared_secret(
     dev_pub_key: &p256::PublicKey,
     platform_scalar: &p256::NonZeroScalar,
-) -> Result<([u8; 32], Value)> {
+) -> Result<(Zeroizing<[u8; 32]>, Value)> {
     let shared_point = p256::ecdh::diffie_hellman(platform_scalar, dev_pub_key.as_affine());
-    let shared_secret: [u8; 32] = Sha256::digest(shared_point.raw_secret_bytes()).into();
+    // Write the digest straight into the wiped buffer, so there is no temporary digest copy.
+    let mut shared_secret = Zeroizing::new([0u8; 32]);
+    let mut hasher = Sha256::new();
+    hasher.update(shared_point.raw_secret_bytes());
+    hasher.finalize_into((&mut *shared_secret).into());
 
     let platform_pub = p256::PublicKey::from_secret_scalar(platform_scalar);
     let platform_point = EncodedPoint::from(&platform_pub);
@@ -439,7 +448,7 @@ pub fn get_key_agreement(hid: &impl HidDevice) -> Result<p256::PublicKey> {
 /// Propagates transport, crypto, and parsing errors from the flow, and returns
 /// [`Error::MalformedResponse`] if the `pinTokenEnc` (0x02) field is missing from the
 /// response.
-pub fn get_pin_token(hid: &impl HidDevice, pin: &str) -> Result<Vec<u8>> {
+pub fn get_pin_token(hid: &impl HidDevice, pin: &str) -> Result<Zeroizing<Vec<u8>>> {
     let dev_pub_key = get_key_agreement(hid)?;
     let session = ClientPinSession::new(&dev_pub_key)?;
     let pin_hash_enc = session.encrypt_pin_hash(pin)?;
@@ -623,10 +632,10 @@ impl ClientPinSession {
     /// Returns [`Error::Crypto`] if the ECDH key agreement fails to produce a valid
     /// platform public key.
     pub fn new(dev_pub_key: &p256::PublicKey) -> Result<Self> {
-        let platform_scalar = p256::NonZeroScalar::generate_from_rng(&mut rand::rng());
+        let platform_scalar = Zeroizing::new(p256::NonZeroScalar::generate_from_rng(&mut rand::rng()));
         let (shared_secret, ephemeral_pub_key) = ecdh_shared_secret(dev_pub_key, &platform_scalar)?;
         Ok(Self {
-            shared_secret: Zeroizing::new(shared_secret),
+            shared_secret,
             ephemeral_pub_key,
         })
     }
@@ -705,7 +714,7 @@ impl ClientPinSession {
     /// # Errors
     /// Returns [`Error::MalformedResponse`] if `pin_token_enc` is empty or not a multiple
     /// of 16 bytes, or [`Error::Crypto`] if decryption fails.
-    pub fn decrypt_pin_token(&self, pin_token_enc: &[u8]) -> Result<Vec<u8>> {
+    pub fn decrypt_pin_token(&self, pin_token_enc: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         if pin_token_enc.is_empty() || !pin_token_enc.len().is_multiple_of(16) {
             return Err(Error::MalformedResponse(format!(
                 "pinTokenEnc has unexpected length: {}",
@@ -864,7 +873,7 @@ mod tests {
         let dec = session.decrypt_pin_token(&enc).unwrap();
         let mut expected = [0u8; 64];
         expected[..composed.len()].copy_from_slice(composed.as_bytes());
-        assert_eq!(dec, expected);
+        assert_eq!(dec.as_slice(), expected);
         // 6 code points raw, 3 after NFC: the NFC length is what counts.
         assert!(session.encrypt_pin(&"e\u{301}".repeat(3)).is_err());
     }
