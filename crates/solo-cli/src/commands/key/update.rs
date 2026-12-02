@@ -53,27 +53,17 @@ pub fn cmd_update(
     serial: Option<&str>,
     timeout: Duration,
 ) -> Result<()> {
-    use crate::github::{download_url, fetch_latest_release};
-    use solo1::firmware::{FIRMWARE_RELEASES_REPO, is_firmware_asset};
+    use crate::github::GITHUB_API;
+    use solo1::firmware::FIRMWARE_RELEASES_REPO;
 
     let mut release_tag = None;
     let fw_json = if let Some(path) = firmware_file {
         eprintln!("Loading firmware from {}", path.display());
         FirmwareJson::from_file(path)?
     } else {
-        eprintln!("Fetching latest firmware from GitHub...");
-        let release = fetch_latest_release(FIRMWARE_RELEASES_REPO)?;
-        outln!("Latest release: {}", release.tag_name);
-        release_tag = Some(release.tag_name.clone());
-        let asset = release
-            .find_asset(is_firmware_asset)
-            .ok_or_else(|| SoloError::FirmwareError("No firmware JSON in release".into()))?;
-        asset.check_size()?;
-        eprintln!("Downloading: {}", asset.name);
-        let bytes = download_url(&asset.browser_download_url)?;
-        let json_str = String::from_utf8(bytes)
-            .map_err(|e| SoloError::FirmwareError(format!("Firmware JSON UTF-8 error: {e}")))?;
-        serde_json::from_str(&json_str)?
+        let (fw_json, tag) = download_latest(GITHUB_API, FIRMWARE_RELEASES_REPO)?;
+        release_tag = Some(tag);
+        fw_json
     };
 
     run_update(
@@ -85,6 +75,29 @@ pub fn cmd_update(
         || solo1::open(serial, timeout),
         || wait_for_normal_key(serial, timeout),
     )
+}
+
+/// Download the firmware JSON of the latest release of `repo` from the API at `base_url`.
+/// Returns it with the release tag.
+///
+/// # Errors
+/// The download errors of [`cmd_update`].
+fn download_latest(base_url: &str, repo: &str) -> Result<(FirmwareJson, String)> {
+    use crate::github::{download_url, fetch_latest_release};
+    use solo1::firmware::is_firmware_asset;
+
+    eprintln!("Fetching latest firmware from GitHub...");
+    let release = fetch_latest_release(base_url, repo)?;
+    outln!("Latest release: {}", release.tag_name);
+    let asset = release
+        .find_asset(is_firmware_asset)
+        .ok_or_else(|| SoloError::FirmwareError("No firmware JSON in release".into()))?;
+    asset.check_size()?;
+    eprintln!("Downloading: {}", asset.name);
+    let bytes = download_url(&asset.browser_download_url)?;
+    let json_str =
+        String::from_utf8(bytes).map_err(|e| SoloError::FirmwareError(format!("Firmware JSON UTF-8 error: {e}")))?;
+    Ok((serde_json::from_str(&json_str)?, release.tag_name))
 }
 
 /// The steps of the update after the firmware is loaded.
@@ -305,5 +318,77 @@ mod tests {
         let replies = vec![Ok(vec![0, 3, 0, 0]), Ok(vec![1])];
         run(&log, None, true, replies, V415).unwrap_err();
         assert!(!log.borrow().contains(&"wait"), "{:?}", log.borrow());
+    }
+
+    /// Serve a release with one asset `name` (declared `size`, content `file`) on 127.0.0.1.
+    /// Returns the API base URL. The server answers every request until the test ends.
+    fn release_server(name: &str, size: u64, file: Vec<u8>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let release = format!(
+            r#"{{"tag_name":"4.1.5","assets":[{{"name":"{name}","browser_download_url":"{base}/files/fw.bin","size":{size}}}]}}"#
+        );
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                    head.extend_from_slice(&byte);
+                }
+                let (status, body) = if head.starts_with(b"GET /repos/o/r/releases/latest ") {
+                    ("200 OK", release.as_bytes())
+                } else if head.starts_with(b"GET /files/fw.bin ") {
+                    ("200 OK", file.as_slice())
+                } else {
+                    ("404 Not Found", &[][..])
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(body);
+            }
+        });
+        base
+    }
+
+    #[test]
+    fn download_latest_returns_the_json_and_the_tag() {
+        let json = r#"{"firmware":"AAAA","signature":"BBBB"}"#;
+        let base = release_server("firmware-4.1.5.json", 0, json.into());
+        let (fw, tag) = download_latest(&base, "o/r").unwrap();
+        assert_eq!(tag, "4.1.5");
+        assert_eq!((fw.firmware.as_str(), fw.signature.as_str()), ("AAAA", "BBBB"));
+    }
+
+    #[test]
+    fn download_latest_without_a_firmware_asset() {
+        let base = release_server("firmware.hex", 0, vec![]);
+        let err = download_latest(&base, "o/r").unwrap_err();
+        assert!(err.to_string().contains("No firmware JSON in release"), "{err}");
+    }
+
+    #[test]
+    fn download_latest_rejects_an_asset_that_is_too_large() {
+        let base = release_server("fw.json", u64::MAX, vec![]);
+        let err = download_latest(&base, "o/r").unwrap_err();
+        assert!(err.to_string().contains("too large"), "{err}");
+    }
+
+    #[test]
+    fn download_latest_rejects_a_body_that_is_not_utf8() {
+        let base = release_server("fw.json", 0, vec![0xFF, 0xFE]);
+        let err = download_latest(&base, "o/r").unwrap_err();
+        assert!(err.to_string().contains("Firmware JSON UTF-8 error"), "{err}");
+    }
+
+    #[test]
+    fn download_latest_rejects_a_body_that_is_not_json() {
+        let base = release_server("fw.json", 0, b"not json".to_vec());
+        let err = download_latest(&base, "o/r").unwrap_err();
+        assert!(matches!(err, SoloError::JsonError(_)), "{err}");
     }
 }
