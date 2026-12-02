@@ -607,6 +607,24 @@ mod tests {
     }
 
     #[test]
+    fn solo_cert_matches_solo_fingerprint() {
+        use crate::firmware::SOLO_ATTESTATION_CERT;
+        assert_eq!(sha256_hex(SOLO_ATTESTATION_CERT), SOLO_FINGERPRINT);
+    }
+
+    #[test]
+    fn solo_v3_cert_matches_solo_v3_fingerprint() {
+        use crate::firmware::SOLO_V3_ATTESTATION_CERT;
+        assert_eq!(sha256_hex(SOLO_V3_ATTESTATION_CERT), SOLO_V3_FINGERPRINT);
+    }
+
+    #[test]
+    fn emulation_cert_matches_emulation_fingerprint() {
+        use crate::firmware::EMULATION_ATTESTATION_CERT;
+        assert_eq!(sha256_hex(EMULATION_ATTESTATION_CERT), SOLO_EMULATION_FINGERPRINT);
+    }
+
+    #[test]
     fn hacker_spki_fingerprint_matches_hacker_cert() {
         use crate::firmware::HACKER_ATTESTATION_CERT;
         // The cert is the one behind SOLO_HACKER_FINGERPRINT.
