@@ -171,7 +171,7 @@ fn test_mergehex_default_attestation_constants() {
 /// Test that mergehex rejects mismatched key/cert arguments.
 #[test]
 fn test_mergehex_key_cert_must_both_be_provided() {
-    use solo1::firmware::merge_hex_files;
+    use solo1::firmware::merge_hex_text;
     use std::io::Write;
     use tempfile::NamedTempFile;
 
@@ -180,22 +180,23 @@ fn test_mergehex_key_cert_must_both_be_provided() {
     tmp_hex.write_all(b":020000040800F2\n:00000001FF\n").unwrap();
     tmp_hex.flush().unwrap();
 
-    let tmp_out = NamedTempFile::new().unwrap();
     let key_path = tmp_hex.path(); // reuse as fake key path
 
     // key without cert -> error
-    let result = merge_hex_files(&[tmp_hex.path()], tmp_out.path(), Some(key_path), None);
-    assert!(result.is_err(), "key without cert should fail");
+    let result = merge_hex_text(&[tmp_hex.path()], Some(key_path), None);
+    let err = result.unwrap_err().to_string();
+    assert!(err.contains("Need to provide certificate"), "key without cert: {err}");
 
     // cert without key -> error
-    let result = merge_hex_files(&[tmp_hex.path()], tmp_out.path(), None, Some(key_path));
-    assert!(result.is_err(), "cert without key should fail");
+    let result = merge_hex_text(&[tmp_hex.path()], None, Some(key_path));
+    let err = result.unwrap_err().to_string();
+    assert!(err.contains("Need to provide certificate"), "cert without key: {err}");
 }
 
 /// Test that mergehex with no attestation args uses default hacker attestation.
 #[test]
 fn test_mergehex_default_attestation() {
-    use solo1::firmware::merge_hex_files;
+    use solo1::firmware::merge_hex_text;
     use std::io::Write;
     use tempfile::NamedTempFile;
 
@@ -210,17 +211,11 @@ fn test_mergehex_default_attestation() {
     tmp_hex.write_all(hex_content.as_bytes()).unwrap();
     tmp_hex.flush().unwrap();
 
-    let tmp_out = NamedTempFile::new().unwrap();
-
     // Should succeed with no attestation args (uses defaults)
-    let result = merge_hex_files(&[tmp_hex.path()], tmp_out.path(), None, None);
-    assert!(
-        result.is_ok(),
-        "mergehex with default attestation should succeed: {result:?}"
-    );
+    let output =
+        merge_hex_text(&[tmp_hex.path()], None, None).expect("mergehex with default attestation should succeed");
 
     // Output should be a valid HEX file (non-empty, starts with ':')
-    let output = std::fs::read_to_string(tmp_out.path()).unwrap();
     assert!(!output.is_empty(), "output HEX file should not be empty");
     assert!(output.starts_with(':'), "output should be a valid Intel HEX file");
 

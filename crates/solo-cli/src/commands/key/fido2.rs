@@ -580,6 +580,20 @@ mod tests {
         response
     }
 
+    #[test]
+    fn test_read_make_credential_empty_credential_id_is_error() {
+        let mut response = vec![0x00u8];
+        let mut auth_data = vec![0x11u8; 32];
+        auth_data.push(0x41); // UP, AT
+        auth_data.extend_from_slice(&[0, 0, 0, 1]);
+        auth_data.extend_from_slice(&[0u8; 16]);
+        auth_data.extend_from_slice(&[0, 0]); // credential id length 0
+        let map = Value::Map(vec![(Value::Integer(2u64.into()), Value::Bytes(auth_data))]);
+        ciborium::ser::into_writer(&map, &mut response).unwrap();
+        let e = read_make_credential(&response, false).unwrap_err().to_string();
+        assert!(e.contains("empty credential ID"), "{e}");
+    }
+
     fn cose_bytes(pub_key: &p256::PublicKey) -> Vec<u8> {
         let mut out = Vec::new();
         ciborium::ser::into_writer(&Value::Map(cose_pairs_from_pub(pub_key)), &mut out).unwrap();

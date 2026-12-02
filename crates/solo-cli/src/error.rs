@@ -93,7 +93,7 @@ impl From<solo1::Error> for SoloError {
     fn from(e: solo1::Error) -> Self {
         match e {
             solo1::Error::Transport(t) => t.into(),
-            solo1::Error::Device(m) => Self::DeviceError(m),
+            solo1::Error::Device(m) | solo1::Error::DeviceNotFound(m) => Self::DeviceError(m),
             solo1::Error::InvalidHex(e) => Self::InvalidHex(e),
             solo1::Error::Firmware(m) => Self::FirmwareError(m),
             solo1::Error::Usb(e) => Self::UsbError(e),
@@ -187,5 +187,12 @@ mod tests {
         let e = SoloError::from(solo_ctaphid::Error::Protocol("bad frame".into()));
         assert!(matches!(e, SoloError::Transport(_)));
         assert_eq!(e.to_string(), "Protocol error: bad frame");
+    }
+
+    #[test]
+    fn test_ctaphid_error_keeps_code_and_text() {
+        let e = SoloError::from(solo1::Error::Transport(solo_ctaphid::Error::Ctaphid(0x01)));
+        assert!(matches!(e, SoloError::Transport(solo_ctaphid::Error::Ctaphid(0x01))));
+        assert_eq!(e.to_string(), "Protocol error: CTAPHID error: 01");
     }
 }

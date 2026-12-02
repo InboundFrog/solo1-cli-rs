@@ -1,4 +1,4 @@
-/// Top-level commands: version, genkey, sign, verify-file, mergehex, ls.
+//! Top-level commands: version, genkey, sign, verify-file, mergehex, ls.
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -7,6 +7,8 @@ use crate::error::{Result, SoloError};
 use crate::output::{VerifyFileOutput, write_json};
 use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
 use p256::pkcs8::DecodePublicKey;
+use p256::pkcs8::der::DecodePem;
+use p256::pkcs8::spki::{ObjectIdentifier, SubjectPublicKeyInfoOwned};
 use sha2::{Digest, Sha256};
 use solo_ctap2::authdata::{AuthenticatorData, FLAG_UP, FLAG_UV};
 use solo1::crypto::{generate_keypair, load_signing_key, sign_firmware};
@@ -137,7 +139,20 @@ fn write_private_key_inner(path: &Path, contents: &str) -> std::io::Result<()> {
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&temp)?;
+        .open(&temp)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                std::io::Error::new(
+                    e.kind(),
+                    format!(
+                        "temporary file {} already exists; remove it if no other solo command is running",
+                        temp.display()
+                    ),
+                )
+            } else {
+                e
+            }
+        })?;
     // Keep this `sync_all`: it makes the key reach the disk before the rename.
     // No test fails if it is removed, so do not delete it as unneeded.
     let result = file
@@ -225,6 +240,38 @@ pub struct FileSignatureFacts {
     pub sign_count: u32,
 }
 
+/// Name the algorithm or curve of a valid PEM public key that is not P-256. Returns `None` when there is nothing better to say than the library error.
+fn describe_other_key(pem: &str) -> Option<String> {
+    let spki = SubjectPublicKeyInfoOwned::from_pem(pem).ok()?;
+    let alg = spki.algorithm.oid.to_string();
+    if alg != "1.2.840.10045.2.1" {
+        let name = match alg.as_str() {
+            "1.2.840.113549.1.1.1" => "RSA",
+            "1.3.101.112" => "Ed25519",
+            other => other,
+        };
+        return Some(format!(
+            "The public key is not P-256: it is not an EC key, its algorithm is {name}"
+        ));
+    }
+    let curve = spki
+        .algorithm
+        .parameters?
+        .decode_as::<ObjectIdentifier>()
+        .ok()?
+        .to_string();
+    if curve == "1.2.840.10045.3.1.7" {
+        return None; // P-256 with a bad point: the library text is the truth
+    }
+    let name = match curve.as_str() {
+        "1.3.132.0.34" => "secp384r1",
+        "1.3.132.0.35" => "secp521r1",
+        "1.3.132.0.10" => "secp256k1",
+        other => other,
+    };
+    Some(format!("The public key is not P-256: it uses the curve {name}"))
+}
+
 /// Check a `sign-file` signature. All checks must pass, or this returns an error that names the check.
 ///
 /// `file_hash` is the SHA-256 of the file. `host` is the rpId that the signature must be for. The key signs `auth_data || file_hash` with ES256 (ECDSA P-256, SHA-256).
@@ -240,8 +287,12 @@ pub fn check_file_signature(
     file_hash: &[u8; 32],
     host: &str,
 ) -> Result<FileSignatureFacts> {
-    let key = VerifyingKey::from_public_key_pem(public_key_pem)
-        .map_err(|e| SoloError::CryptoError(format!("The public key is not a P-256 PEM public key: {e}")))?;
+    let key = VerifyingKey::from_public_key_pem(public_key_pem).map_err(|e| {
+        SoloError::CryptoError(
+            describe_other_key(public_key_pem)
+                .unwrap_or_else(|| format!("The public key is not a P-256 PEM public key: {e}")),
+        )
+    })?;
 
     let parsed = AuthenticatorData::parse(auth_data).map_err(|_| {
         SoloError::CryptoError("The authenticator data is shorter than 37 bytes or is not valid".into())
@@ -758,6 +809,47 @@ K1AvWLn046q1Ik2YKVlH6a1ub/59Px9p0EYH/EJ99cnrKYqvALq666Q+Vw==\n\
         assert!(msg.contains("P-256 PEM public key"), "{msg}");
     }
 
+    /// An RSA 1024 public key made once with OpenSSL. The private key was not kept.
+    const RSA_PUBLIC_KEY: &str = "-----BEGIN PUBLIC KEY-----\n\
+MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC24GcUK6zx5ZWmE3Qdni5G2ICO\n\
+LaviVoiW5z9Wbj7n4ixY8QauvNVFVCBlZWJO8MlJCRsBp+uqA38JYfFAqnoX5tKh\n\
+59BBTy0h+zeTws//ts531kb2LLf7x+LDYT8EV9ZbKA0FMvvjs63tOG4xY7ursbLV\n\
+GhUyA6RrUn1tr0IMZwIDAQAB\n\
+-----END PUBLIC KEY-----\n";
+
+    /// A P-256 key made with OpenSSL whose last byte was changed so the point is not on the curve.
+    const P256_BAD_POINT_KEY: &str = "-----BEGIN PUBLIC KEY-----\n\
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEbQbKLiYw+DItaqd1iliNscDT2gmV\n\
+l3BKTh0cvcoDaxjcchMrhh9YujkqiG84K+zxCgEupNARro0qdYIIHLrKKA==\n\
+-----END PUBLIC KEY-----\n";
+
+    #[test]
+    fn p256_key_with_bad_point_keeps_library_text() {
+        let (_, sig, auth) = good();
+        let msg = err_text(check_file_signature(
+            P256_BAD_POINT_KEY,
+            &sig,
+            &auth,
+            &hash_of(FILE),
+            SIGN_FILE_RP_ID,
+        ));
+        assert!(msg.contains("P-256 PEM public key"), "{msg}");
+        assert!(!msg.contains("not P-256"), "{msg}");
+    }
+
+    #[test]
+    fn rsa_public_key_names_the_algorithm() {
+        let (_, sig, auth) = good();
+        let msg = err_text(check_file_signature(
+            RSA_PUBLIC_KEY,
+            &sig,
+            &auth,
+            &hash_of(FILE),
+            SIGN_FILE_RP_ID,
+        ));
+        assert!(msg.contains("not an EC key, its algorithm is RSA"), "{msg}");
+    }
+
     /// A valid P-384 public key made once with OpenSSL (`secp384r1`). The private key was not kept.
     const P384_PUBLIC_KEY: &str = "-----BEGIN PUBLIC KEY-----\n\
 MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEILnRpmmnDRf0IOdJUGOzEwiuuaSXsk70\n\
@@ -775,7 +867,7 @@ zw3vnWnmY4Vu4+iJ0sjG6DNAZL6Z2xut\n\
             &hash_of(FILE),
             SIGN_FILE_RP_ID,
         ));
-        assert!(msg.contains("not a P-256 PEM public key"), "{msg}");
+        assert!(msg.contains("uses the curve secp384r1"), "{msg}");
     }
 
     #[test]
@@ -1281,6 +1373,9 @@ mod tests {
         let err = write_private_key(&path, KEY_PEM).unwrap_err();
 
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        let msg = err.to_string();
+        assert!(msg.contains(&temp.display().to_string()), "{msg}");
+        assert!(msg.contains("remove it"), "{msg}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
         assert_eq!(std::fs::read_to_string(&temp).unwrap(), "foreign");
     }

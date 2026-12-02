@@ -9,6 +9,11 @@ pub enum Error {
     #[error("Device error: {0}")]
     Device(String),
 
+    /// No (matching) device is plugged in. Unlike `Device`, trying again
+    /// can help, for example while a key restarts into another mode.
+    #[error("Device error: {0}")]
+    DeviceNotFound(String),
+
     #[error("Invalid hex string: {0}")]
     InvalidHex(#[from] hex::FromHexError),
 

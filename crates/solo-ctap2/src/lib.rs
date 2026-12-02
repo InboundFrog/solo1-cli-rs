@@ -272,7 +272,8 @@ pub fn find_key_agreement_response(response_pairs: &[(Value, Value)]) -> Result<
 /// Extract a byte-valued coordinate from a COSE key map by its integer key.
 ///
 /// # Errors
-/// Returns an error if the key is missing from the COSE map or its value is not a byte string.
+/// Returns [`Error::Protocol`] if the key is missing from the COSE map or its value is not a
+/// byte string.
 #[inline]
 pub fn extract_cose_coord(cose_pairs: &[(Value, Value)], key: i64) -> Result<Vec<u8>> {
     crate::cbor::require_bytes(cose_pairs, key, "COSE key")
@@ -284,8 +285,9 @@ pub fn extract_cose_coord(cose_pairs: &[(Value, Value)], key: i64) -> Result<Vec
 /// assembles the uncompressed SEC1 point.
 ///
 /// # Errors
-/// Returns [`Error::MalformedResponse`] if the x (-2) or y (-3) coordinates are missing,
-/// are not 32 bytes, or do not form a valid P-256 public key.
+/// Returns [`Error::Protocol`] if the x (-2) or y (-3) coordinate is missing or is not a byte
+/// string. Returns [`Error::MalformedResponse`] if a coordinate is not 32 bytes, or if the
+/// coordinates do not form a valid P-256 public key.
 pub fn cose_to_public_key(cose_pairs: &[(Value, Value)]) -> Result<p256::PublicKey> {
     let dev_x = extract_cose_coord(cose_pairs, -2)?;
     let dev_y = extract_cose_coord(cose_pairs, -3)?;
@@ -333,8 +335,9 @@ fn require_cose_int(pairs: &[(Value, Value)], key: i64, name: &str, expected: i6
 /// # Errors
 /// Returns [`Error::MalformedResponse`] if the first CBOR value is missing, is not a
 /// map, `kty` (1) is not 2 (EC2), `alg` (3) is not -7 (ES256) or `crv` (-1) is not 1
-/// (P-256) (also when one of them is missing), or the key length is wrong.
-/// A missing coordinate gives [`Error::Protocol`].
+/// (P-256) (also when one of them is missing). It also returns it for the errors of
+/// [`cose_to_public_key`] that use it: a coordinate that is not 32 bytes, or a point that is
+/// not a valid P-256 public key. A missing or non-bytes coordinate gives [`Error::Protocol`].
 /// [`Error::Crypto`] is returned if the PEM encoding fails.
 pub fn cose_key_pem_from_trailing(trailing: &[u8]) -> Result<String> {
     let value: Value = ciborium::de::from_reader(trailing)
