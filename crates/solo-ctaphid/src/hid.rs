@@ -303,7 +303,7 @@ fn receive_message(
                 if *cmd == CTAPHID_ERROR & 0x7F {
                     let code = data.first().copied().unwrap_or(0);
                     log::debug!("HID recv: CTAPHID_ERROR code=0x{code:02X}");
-                    return Err(Error::Protocol(format!("CTAPHID error: {code:02x}")));
+                    return Err(Error::Ctaphid(code));
                 }
                 log::debug!(
                     "HID recv: init frame cmd=0x{:02X} bcnt={} first_data={}",
@@ -549,7 +549,8 @@ mod tests {
             Duration::from_secs(1),
         )
         .unwrap_err();
-        assert!(matches!(&err, Error::Protocol(m) if m.contains("06")));
+        assert!(matches!(err, Error::Ctaphid(0x06)));
+        assert_eq!(err.to_string(), "Protocol error: CTAPHID error: 06");
     }
 
     #[test]

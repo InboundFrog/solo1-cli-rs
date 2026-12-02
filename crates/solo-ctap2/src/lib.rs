@@ -15,7 +15,7 @@ use icu_normalizer::ComposingNormalizerBorrowed;
 use p256::Sec1Point as EncodedPoint;
 use p256::elliptic_curve::Generate;
 use sha2::{Digest as _, Sha256};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::cbor::{cbor_bytes, cbor_int, cbor_text, find_int_key, find_text_key, int_map};
 use solo_ctaphid::{CTAPHID_CBOR, HidDevice};
@@ -109,11 +109,13 @@ pub fn aes256_cbc_encrypt(key: &[u8; 32], data: &[u8]) -> Result<Vec<u8>> {
 ///
 /// # Errors
 /// Returns [`Error::Crypto`] if `data` is empty or not a multiple of the 16-byte AES block size.
-pub fn aes256_cbc_decrypt(key: &[u8; 32], data: &[u8]) -> Result<Vec<u8>> {
+pub fn aes256_cbc_decrypt(key: &[u8; 32], data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
     let mut blocks = to_aes_blocks(data)?;
     Aes256CbcDec::new(key.into(), &CTAP2_AES_IV.into()).decrypt_blocks(&mut blocks);
-    Ok(from_aes_blocks(&blocks))
+    let out = Zeroizing::new(from_aes_blocks(&blocks));
+    aes::Block::slice_as_flattened_mut(&mut blocks).zeroize();
+    Ok(out)
 }
 
 fn to_aes_blocks(data: &[u8]) -> Result<Vec<aes::Block>> {
@@ -130,7 +132,7 @@ fn to_aes_blocks(data: &[u8]) -> Result<Vec<aes::Block>> {
 }
 
 fn from_aes_blocks(blocks: &[aes::Block]) -> Vec<u8> {
-    blocks.iter().flat_map(|b| b.as_slice().iter().copied()).collect()
+    aes::Block::slice_as_flattened(blocks).to_vec()
 }
 
 /// Query CTAP2 getInfo (0x04) and return whether a PIN has been set on the device.
@@ -270,7 +272,8 @@ pub fn find_key_agreement_response(response_pairs: &[(Value, Value)]) -> Result<
 /// Extract a byte-valued coordinate from a COSE key map by its integer key.
 ///
 /// # Errors
-/// Returns an error if the key is missing from the COSE map or its value is not a byte string.
+/// Returns [`Error::Protocol`] if the key is missing from the COSE map or its value is not a
+/// byte string.
 #[inline]
 pub fn extract_cose_coord(cose_pairs: &[(Value, Value)], key: i64) -> Result<Vec<u8>> {
     crate::cbor::require_bytes(cose_pairs, key, "COSE key")
@@ -282,8 +285,9 @@ pub fn extract_cose_coord(cose_pairs: &[(Value, Value)], key: i64) -> Result<Vec
 /// assembles the uncompressed SEC1 point.
 ///
 /// # Errors
-/// Returns [`Error::MalformedResponse`] if the x (-2) or y (-3) coordinates are missing,
-/// are not 32 bytes, or do not form a valid P-256 public key.
+/// Returns [`Error::Protocol`] if the x (-2) or y (-3) coordinate is missing or is not a byte
+/// string. Returns [`Error::MalformedResponse`] if a coordinate is not 32 bytes, or if the
+/// coordinates do not form a valid P-256 public key.
 pub fn cose_to_public_key(cose_pairs: &[(Value, Value)]) -> Result<p256::PublicKey> {
     let dev_x = extract_cose_coord(cose_pairs, -2)?;
     let dev_y = extract_cose_coord(cose_pairs, -3)?;
@@ -302,13 +306,11 @@ pub fn cose_to_public_key(cose_pairs: &[(Value, Value)]) -> Result<p256::PublicK
 
 /// Check that the integer field `key` of a COSE key map equals `expected`.
 ///
-/// The error names the field and the value that was found, or says it is missing.
-fn require_cose_int(pairs: &[(Value, Value)], key: i64, name: &str, expected: i64) -> Result<()> {
-    let found = find_int_key(pairs, key).ok_or_else(|| {
-        Error::MalformedResponse(format!(
-            "Credential public key has no {name} ({key}), expected {expected}"
-        ))
-    })?;
+/// `what` names the key in the error (e.g. "Credential public key"). The error also names
+/// the field and the value that was found, or says it is missing.
+fn require_cose_int(what: &str, pairs: &[(Value, Value)], key: i64, name: &str, expected: i64) -> Result<()> {
+    let found = find_int_key(pairs, key)
+        .ok_or_else(|| Error::MalformedResponse(format!("{what} has no {name} ({key}), expected {expected}")))?;
     if matches!(found, Value::Integer(i) if i64::try_from(*i) == Ok(expected)) {
         return Ok(());
     }
@@ -317,7 +319,7 @@ fn require_cose_int(pairs: &[(Value, Value)], key: i64, name: &str, expected: i6
         other => format!("{other:?}"),
     };
     Err(Error::MalformedResponse(format!(
-        "Credential public key has {name} ({key}) = {shown}, expected {expected}"
+        "{what} has {name} ({key}) = {shown}, expected {expected}"
     )))
 }
 
@@ -331,8 +333,9 @@ fn require_cose_int(pairs: &[(Value, Value)], key: i64, name: &str, expected: i6
 /// # Errors
 /// Returns [`Error::MalformedResponse`] if the first CBOR value is missing, is not a
 /// map, `kty` (1) is not 2 (EC2), `alg` (3) is not -7 (ES256) or `crv` (-1) is not 1
-/// (P-256) (also when one of them is missing), or the key length is wrong.
-/// A missing coordinate gives [`Error::Protocol`].
+/// (P-256) (also when one of them is missing). It also returns it for the errors of
+/// [`cose_to_public_key`] that use it: a coordinate that is not 32 bytes, or a point that is
+/// not a valid P-256 public key. A missing or non-bytes coordinate gives [`Error::Protocol`].
 /// [`Error::Crypto`] is returned if the PEM encoding fails.
 pub fn cose_key_pem_from_trailing(trailing: &[u8]) -> Result<String> {
     let value: Value = ciborium::de::from_reader(trailing)
@@ -354,9 +357,9 @@ pub fn cose_key_pem_from_trailing(trailing: &[u8]) -> Result<String> {
 /// encoding fails.
 pub fn cose_pairs_to_pem(pairs: &[(Value, Value)]) -> Result<String> {
     use p256::pkcs8::{EncodePublicKey, LineEnding};
-    require_cose_int(pairs, 1, "kty", 2)?;
-    require_cose_int(pairs, 3, "alg", -7)?;
-    require_cose_int(pairs, -1, "crv", 1)?;
+    require_cose_int("Credential public key", pairs, 1, "kty", 2)?;
+    require_cose_int("Credential public key", pairs, 3, "alg", -7)?;
+    require_cose_int("Credential public key", pairs, -1, "crv", 1)?;
     cose_to_public_key(pairs)?
         .to_public_key_pem(LineEnding::LF)
         .map_err(|e| Error::Crypto(format!("Public key PEM encode error: {e}")))
@@ -365,7 +368,7 @@ pub fn cose_pairs_to_pem(pairs: &[(Value, Value)]) -> Result<String> {
 /// Perform ECDH against `dev_pub_key` with the given platform scalar.
 ///
 /// Returns the PIN/UV Auth Protocol One shared secret (SHA-256 of the ECDH
-/// x-coordinate) together with the platform public key wrapped as a `COSE_Key`
+/// x-coordinate, wiped on drop) together with the platform public key wrapped as a `COSE_Key`
 /// CBOR map suitable for the `keyAgreement` request field.
 ///
 /// Production callers must use a freshly generated random scalar (see
@@ -378,9 +381,13 @@ pub fn cose_pairs_to_pem(pairs: &[(Value, Value)]) -> Result<String> {
 pub fn ecdh_shared_secret(
     dev_pub_key: &p256::PublicKey,
     platform_scalar: &p256::NonZeroScalar,
-) -> Result<([u8; 32], Value)> {
+) -> Result<(Zeroizing<[u8; 32]>, Value)> {
     let shared_point = p256::ecdh::diffie_hellman(platform_scalar, dev_pub_key.as_affine());
-    let shared_secret: [u8; 32] = Sha256::digest(shared_point.raw_secret_bytes()).into();
+    // Write the digest straight into the wiped buffer, so there is no temporary digest copy.
+    let mut shared_secret = Zeroizing::new([0u8; 32]);
+    let mut hasher = Sha256::new();
+    hasher.update(shared_point.raw_secret_bytes());
+    hasher.finalize_into((&mut *shared_secret).into());
 
     let platform_pub = p256::PublicKey::from_secret_scalar(platform_scalar);
     let platform_point = EncodedPoint::from(&platform_pub);
@@ -408,8 +415,11 @@ pub fn ecdh_shared_secret(
 ///
 /// # Errors
 /// Propagates transport errors from the device, and returns an error if the response is
-/// malformed, the `keyAgreement` field is missing or not a CBOR map, or the device public
-/// key is invalid.
+/// malformed, the `keyAgreement` field is missing or not a CBOR map, its `kty` is not 2
+/// (EC2) or its `crv` is not 1 (P-256), or the device public key is invalid. The `alg`
+/// field is not checked: CTAP 2.1 section 6.5.6 gives -25 for this key "although this is
+/// not the algorithm actually used", and the -25 that the Solo 1 firmware source sends has
+/// not been seen on a real key.
 pub fn get_key_agreement(hid: &impl HidDevice) -> Result<p256::PublicKey> {
     let get_ka_cbor = create_key_agreement_cbor();
     let response = ctap2_call(hid, 0x06, &get_ka_cbor)?; // authenticatorClientPIN
@@ -421,6 +431,8 @@ pub fn get_key_agreement(hid: &impl HidDevice) -> Result<p256::PublicKey> {
         return Err(Error::MalformedResponse("keyAgreement is not a CBOR map".into()));
     };
 
+    require_cose_int("Key agreement key", cose_pairs, 1, "kty", 2)?;
+    require_cose_int("Key agreement key", cose_pairs, -1, "crv", 1)?;
     cose_to_public_key(cose_pairs)
 }
 
@@ -436,7 +448,7 @@ pub fn get_key_agreement(hid: &impl HidDevice) -> Result<p256::PublicKey> {
 /// Propagates transport, crypto, and parsing errors from the flow, and returns
 /// [`Error::MalformedResponse`] if the `pinTokenEnc` (0x02) field is missing from the
 /// response.
-pub fn get_pin_token(hid: &impl HidDevice, pin: &str) -> Result<Vec<u8>> {
+pub fn get_pin_token(hid: &impl HidDevice, pin: &str) -> Result<Zeroizing<Vec<u8>>> {
     let dev_pub_key = get_key_agreement(hid)?;
     let session = ClientPinSession::new(&dev_pub_key)?;
     let pin_hash_enc = session.encrypt_pin_hash(pin)?;
@@ -620,10 +632,10 @@ impl ClientPinSession {
     /// Returns [`Error::Crypto`] if the ECDH key agreement fails to produce a valid
     /// platform public key.
     pub fn new(dev_pub_key: &p256::PublicKey) -> Result<Self> {
-        let platform_scalar = p256::NonZeroScalar::generate_from_rng(&mut rand::rng());
+        let platform_scalar = Zeroizing::new(p256::NonZeroScalar::generate_from_rng(&mut rand::rng()));
         let (shared_secret, ephemeral_pub_key) = ecdh_shared_secret(dev_pub_key, &platform_scalar)?;
         Ok(Self {
-            shared_secret: Zeroizing::new(shared_secret),
+            shared_secret,
             ephemeral_pub_key,
         })
     }
@@ -702,7 +714,7 @@ impl ClientPinSession {
     /// # Errors
     /// Returns [`Error::MalformedResponse`] if `pin_token_enc` is empty or not a multiple
     /// of 16 bytes, or [`Error::Crypto`] if decryption fails.
-    pub fn decrypt_pin_token(&self, pin_token_enc: &[u8]) -> Result<Vec<u8>> {
+    pub fn decrypt_pin_token(&self, pin_token_enc: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         if pin_token_enc.is_empty() || !pin_token_enc.len().is_multiple_of(16) {
             return Err(Error::MalformedResponse(format!(
                 "pinTokenEnc has unexpected length: {}",
@@ -861,7 +873,7 @@ mod tests {
         let dec = session.decrypt_pin_token(&enc).unwrap();
         let mut expected = [0u8; 64];
         expected[..composed.len()].copy_from_slice(composed.as_bytes());
-        assert_eq!(dec, expected);
+        assert_eq!(dec.as_slice(), expected);
         // 6 code points raw, 3 after NFC: the NFC length is what counts.
         assert!(session.encrypt_pin(&"e\u{301}".repeat(3)).is_err());
     }
@@ -1092,6 +1104,35 @@ mod tests {
             let err = cose_key_pem_from_trailing(&bytes).unwrap_err();
             assert!(matches!(err, Error::MalformedResponse(_)), "{err}");
             assert!(err.to_string().contains(want), "{err} lacks {want}");
+        }
+    }
+
+    /// A getKeyAgreement response carrying the given COSE key.
+    fn key_agreement_device(cose: &[u8]) -> solo_ctaphid::mock::MockDevice {
+        let key: Value = ciborium::de::from_reader(cose).unwrap();
+        let mut resp = vec![0x00];
+        ciborium::ser::into_writer(&Value::Map(vec![(Value::Integer(1.into()), key)]), &mut resp).unwrap();
+        solo_ctaphid::mock::MockDevice::new(vec![Ok(resp)])
+    }
+
+    #[test]
+    fn test_get_key_agreement_checks_kty_and_crv_not_alg() {
+        let pub_key = p256::SecretKey::from_slice(&[0x42; 32]).unwrap().public_key();
+        for alg in [Some(-25), Some(-7), None] {
+            let dev = key_agreement_device(&cose_bytes(Some(2), alg, Some(1)));
+            assert_eq!(get_key_agreement(&dev).unwrap(), pub_key, "alg {alg:?}");
+        }
+        let cases = [
+            (cose_bytes(Some(1), Some(-25), Some(1)), "kty (1) = "),
+            (cose_bytes(Some(2), Some(-25), Some(2)), "crv (-1) = "),
+            (cose_bytes(None, Some(-25), Some(1)), "no kty (1)"),
+            (cose_bytes(Some(2), Some(-25), None), "no crv (-1)"),
+        ];
+        for (bytes, want) in cases {
+            let err = get_key_agreement(&key_agreement_device(&bytes)).unwrap_err();
+            assert!(matches!(err, Error::MalformedResponse(_)), "{err}");
+            assert!(err.to_string().contains(want), "{err} lacks {want}");
+            assert!(err.to_string().contains("Key agreement key has "), "{err}");
         }
     }
 

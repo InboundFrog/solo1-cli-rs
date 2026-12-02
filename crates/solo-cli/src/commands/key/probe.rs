@@ -8,50 +8,63 @@ use crate::output::{ProbeOutput, SignFileOutput, write_json};
 use solo_ctaphid::HidDevice;
 use solo1::protocol::CMD_PROBE;
 
-/// Run a hash probe on the device.
+/// Check the input of `key probe` and read the file.
 ///
-/// Sends a CBOR-encoded command to `CMD_PROBE` (0x70):
-///   {"subcommand": `hash_type_str`, "data": `file_bytes`}
-///
-/// Valid hash types (input is not case-sensitive; the canonical form is sent):
-///   SHA256, SHA512, RSA2048, Ed25519
-///
-/// The file must be at most 6144 bytes.
-///
-/// With `json`, writes one JSON object (see [`ProbeOutput`]) to `out` instead of the text.
+/// Returns the canonical hash type and the file bytes. It does not touch a device,
+/// so the caller can run it before the device is opened. At most 6145 bytes of the
+/// file are read, so a huge file is not loaded into memory.
 ///
 /// # Errors
-/// Returns an error if `hash_type` is not a recognised hash type, if the file
-/// cannot be read, if the file exceeds 6144 bytes, if the device request
-/// fails, or if writing to `out` fails.
-pub fn cmd_probe(
-    hid: &impl HidDevice,
-    hash_type: &str,
-    filename: &Path,
-    json: bool,
-    out: &mut impl Write,
-) -> Result<()> {
-    use ciborium::value::Value;
-    // Convert the hash type to the canonical form that the device expects.
+/// Returns `Usage` if `hash_type` is unknown or the file is larger than 6144 bytes,
+/// and an I/O error if the file cannot be read.
+pub fn read_probe_input(hash_type: &str, filename: &Path) -> Result<(&'static str, Vec<u8>)> {
+    use std::io::Read;
+    const MAX: u64 = 6 * 1024;
     let hash_type_str = normalize_hash_type(hash_type).ok_or_else(|| {
-        SoloError::DeviceError(format!(
+        SoloError::Usage(format!(
             "Unknown hash type: {}. Valid: SHA256, SHA512, RSA2048, Ed25519",
             hash_type.to_lowercase()
         ))
     })?;
-
-    let file_bytes = std::fs::read(filename)?;
-    if file_bytes.len() > 6 * 1024 {
-        return Err(SoloError::DeviceError(format!(
-            "File too large: {} bytes (max 6144)",
-            file_bytes.len()
+    let mut file_bytes = Vec::new();
+    std::fs::File::open(filename)?
+        .take(MAX.saturating_add(1))
+        .read_to_end(&mut file_bytes)?;
+    if u64::try_from(file_bytes.len()).is_ok_and(|n| n > MAX) {
+        return Err(SoloError::Usage(format!(
+            "File too large (max {MAX} bytes): {}",
+            filename.display()
         )));
     }
+    Ok((hash_type_str, file_bytes))
+}
+
+/// Run a hash probe on the device.
+///
+/// Sends a CBOR-encoded command to `CMD_PROBE` (0x70):
+///   {"subcommand": `hash_type_str`, "data": `data`}
+///
+/// `hash_type_str` and `data` come from [`read_probe_input`], which checks them
+/// (hash types SHA256, SHA512, RSA2048, Ed25519; at most 6144 bytes of data).
+/// The file is read there once, so a pipe or `/dev/stdin` works.
+///
+/// With `json`, writes one JSON object (see [`ProbeOutput`]) to `out` instead of the text.
+///
+/// # Errors
+/// Returns an error if the device request fails or if writing to `out` fails.
+pub fn cmd_probe(
+    hid: &impl HidDevice,
+    hash_type_str: &str,
+    data: &[u8],
+    json: bool,
+    out: &mut impl Write,
+) -> Result<()> {
+    use ciborium::value::Value;
 
     // CBOR-encode: {"subcommand": hash_type_str, "data": file_bytes}
     let cbor_val = Value::Map(vec![
         (Value::Text("subcommand".into()), Value::Text(hash_type_str.into())),
-        (Value::Text("data".into()), Value::Bytes(file_bytes)),
+        (Value::Text("data".into()), Value::Bytes(data.to_vec())),
     ]);
     let mut cbor_bytes = Vec::new();
     ciborium::ser::into_writer(&cbor_val, &mut cbor_bytes)?;
@@ -339,15 +352,26 @@ mod tests {
         }
     }
 
-    /// `cmd_probe` must reject an unknown hash type before touching the file or device.
+    /// `read_probe_input` must reject an unknown hash type before touching the file.
     #[test]
-    fn test_cmd_probe_rejects_unknown_hash_type() {
-        use solo_ctaphid::mock::MockDevice;
-        // Empty queue: any device call would return Timeout, not DeviceError.
-        let device = MockDevice::new(vec![]);
-        let err = cmd_probe(&device, "md5", Path::new("/nonexistent"), false, &mut Vec::new()).unwrap_err();
-        assert!(matches!(err, SoloError::DeviceError(_)), "unexpected error: {err}");
+    fn test_read_probe_input_rejects_unknown_hash_type() {
+        let err = read_probe_input("md5", Path::new("/nonexistent")).unwrap_err();
+        assert!(matches!(err, SoloError::Usage(_)), "unexpected error: {err}");
         assert!(err.to_string().contains("Unknown hash type"));
+    }
+
+    /// An oversized file is a usage error. `read_probe_input` has no device, so none is called.
+    #[test]
+    fn test_read_probe_input_rejects_oversized_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.bin");
+        std::fs::write(&path, vec![0_u8; 6 * 1024 + 1]).unwrap();
+        let err = read_probe_input("sha256", &path).unwrap_err();
+        assert!(matches!(err, SoloError::Usage(_)), "unexpected error: {err}");
+        assert!(err.to_string().contains("File too large"), "{err}");
+        // Exactly 6144 bytes is accepted.
+        std::fs::write(&path, vec![0_u8; 6 * 1024]).unwrap();
+        assert!(read_probe_input("sha256", &path).is_ok());
     }
 
     /// Build a getAssertion response (status 0x00) with the given optional fields.
@@ -577,14 +601,11 @@ mod tests {
     #[test]
     fn test_probe_json_stdout_is_one_object() {
         use solo_ctaphid::mock::MockDevice;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("in.bin");
-        std::fs::write(&path, b"x").unwrap();
         let mut response = vec![0xAA; 64];
         response.extend_from_slice(b"hi");
         let device = MockDevice::new(vec![Ok(response.clone())]);
         let mut out = Vec::new();
-        cmd_probe(&device, "ed25519", &path, true, &mut out).unwrap();
+        cmd_probe(&device, "Ed25519", b"x", true, &mut out).unwrap();
 
         let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(v["hash_type"], "Ed25519");
@@ -592,17 +613,28 @@ mod tests {
         assert_eq!(v["content"], "6869");
     }
 
+    /// `cmd_probe` gets the bytes, not a path, so it cannot read a stream a second time.
+    #[test]
+    fn test_cmd_probe_sends_the_given_bytes() {
+        use ciborium::value::Value;
+        let device = Recorder(std::cell::RefCell::default(), vec![1]);
+        cmd_probe(&device, "SHA256", b"abc", false, &mut Vec::new()).unwrap();
+        let sent = device.0.borrow();
+        let Value::Map(pairs) = ciborium::de::from_reader(&sent[..]).unwrap() else {
+            panic!("not a map")
+        };
+        assert_eq!(pairs[0].1, Value::Text("SHA256".into()));
+        assert_eq!(pairs[1].1, Value::Bytes(b"abc".to_vec()));
+    }
+
     #[test]
     fn test_probe_text_output_is_unchanged() {
         use solo_ctaphid::mock::MockDevice;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("in.bin");
-        std::fs::write(&path, b"x").unwrap();
         let mut response = vec![0xAA; 64];
         response.extend_from_slice(b"hi");
         let device = MockDevice::new(vec![Ok(response.clone())]);
         let mut out = Vec::new();
-        cmd_probe(&device, "ed25519", &path, false, &mut out).unwrap();
+        cmd_probe(&device, "Ed25519", b"x", false, &mut out).unwrap();
 
         let hex_all = hex::encode(&response);
         let expected = format!("{hex_all}\ncontent: [104, 105]\nsignature: {}\n", "aa".repeat(64));
