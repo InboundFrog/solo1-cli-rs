@@ -35,10 +35,10 @@ use zeroize::Zeroizing;
 /// # Errors
 /// Returns an error if acquiring a PIN token fails, if the makeCredential
 /// request fails, or if the response is malformed (missing authData, the
-/// attested-credential-data flag is unset, or the authData is too short to
-/// contain the credential ID). With `json` or `public_key_out`, it also fails
-/// if the credential public key is missing or invalid. It fails if the public
-/// key file cannot be written.
+/// attested-credential-data flag is unset, the authData is too short to
+/// contain the credential ID, or its rpIdHash is not that of `host`). With
+/// `json` or `public_key_out`, it also fails if the credential public key is
+/// missing or invalid. It fails if the public key file cannot be written.
 pub fn cmd_make_credential(
     hid: &impl HidDevice,
     host: &str,
@@ -79,16 +79,17 @@ pub fn cmd_make_credential(
 
     // CTAP2 makeCredential (0x01)
     let response = solo_ctap2::ctap2_call(hid, 0x01, &cbor_request)?;
-    finish_make_credential(&response, json, public_key_out, out)
+    finish_make_credential(&response, host, json, public_key_out, out)
 }
 
 /// Read the makeCredential response. Returns the credential id as hex and, when
 /// `want_key` is set, the credential public key as PEM. It prints nothing.
 /// With `want_key`, the result is the JSON object that `--json` prints.
 ///
-/// The credential already exists on the key at this point. So if the public key
-/// is wanted and cannot be read, the error text holds the credential id.
-fn read_make_credential(response: &[u8], want_key: bool) -> Result<MakeCredentialOutput> {
+/// The credential already exists on the key at this point. So if the authData is
+/// not for `host`, or the public key is wanted and cannot be read, the error text
+/// holds the credential id.
+fn read_make_credential(response: &[u8], host: &str, want_key: bool) -> Result<MakeCredentialOutput> {
     use ciborium::value::Value;
 
     // First byte is CTAP2 status code; 0x00 = success
@@ -114,6 +115,13 @@ fn read_make_credential(response: &[u8], want_key: bool) -> Result<MakeCredentia
             .credential_id
             .ok_or_else(|| SoloError::MalformedResponse("authData missing credential ID".into()))?,
     );
+
+    // The credential is already on the key, so the error names its id.
+    if !parsed.is_for_rp_id(host) {
+        return Err(SoloError::MalformedResponse(format!(
+            "the credential was created (credential id {credential_id}), but its authData is not for the rpId {host} (rpIdHash does not match)"
+        )));
+    }
 
     // The key is only read when it is needed, so plain mode works as before.
     if !want_key {
@@ -150,11 +158,12 @@ fn read_make_credential(response: &[u8], want_key: bool) -> Result<MakeCredentia
 /// (with the PEM) is returned.
 fn finish_make_credential(
     response: &[u8],
+    host: &str,
     json: bool,
     public_key_out: Option<&Path>,
     mut out: impl Write,
 ) -> Result<()> {
-    let output = read_make_credential(response, json || public_key_out.is_some())?;
+    let output = read_make_credential(response, host, json || public_key_out.is_some())?;
 
     let printed = if json {
         write_json(&mut out, &output)
@@ -253,8 +262,9 @@ fn prepare_hmac_secret_input_with_scalar(
 ///
 /// # Errors
 /// Returns an error if key agreement or the getAssertion request fails, if the response is
-/// malformed (missing or short authData, the extensions-data flag is unset, or the hmac-secret
-/// output is missing or too short), or if decrypting the hmac-secret output fails.
+/// malformed (missing or short authData, an rpIdHash that is not that of `host`, the
+/// extensions-data flag is unset, or the hmac-secret output is missing or too short), or if
+/// decrypting the hmac-secret output fails.
 pub fn cmd_challenge_response(
     hid: &impl HidDevice,
     credential_id: &[u8],
@@ -302,13 +312,15 @@ pub fn cmd_challenge_response(
     // ── Step 8: Parse authData from getAssertion response ────────────────────
     let ga_pairs = parse_cbor_map_response(&ga_response, "getAssertion").map_err(|e| with_host_hint(e.into(), host))?;
 
-    finish_challenge_response(&ga_pairs, &shared_secret, json, out)
+    finish_challenge_response(&ga_pairs, host, &shared_secret, json, out)
 }
 
 /// Read the hmac-secret output from the parsed getAssertion response, decrypt it
-/// with `shared_secret` and write it to `out` as hex (or as JSON).
+/// with `shared_secret` and write it to `out` as hex (or as JSON). It refuses an
+/// answer whose rpIdHash is not that of `host`.
 fn finish_challenge_response(
     ga_pairs: &[(ciborium::value::Value, ciborium::value::Value)],
+    host: &str,
     shared_secret: &[u8; 32],
     json: bool,
     mut out: impl Write,
@@ -323,6 +335,12 @@ fn finish_challenge_response(
     };
 
     let parsed = AuthenticatorData::parse(auth_data)?;
+
+    if !parsed.is_for_rp_id(host) {
+        return Err(SoloError::MalformedResponse(format!(
+            "getAssertion authData is not for the rpId {host} (rpIdHash does not match)"
+        )));
+    }
 
     if parsed.flags & FLAG_ED == 0 {
         return Err(SoloError::MalformedResponse(
@@ -601,10 +619,13 @@ mod tests {
         );
     }
 
+    /// The host that the test responses are made for.
+    const HOST: &str = "example.com";
+
     /// Build a makeCredential response: status 0x00, then `{0x02: authData}`.
     /// The authData holds the given COSE key bytes, then an extensions map.
     fn make_credential_response(cose_bytes: &[u8]) -> Vec<u8> {
-        let mut auth_data = vec![0x11u8; 32];
+        let mut auth_data = Sha256::digest(HOST.as_bytes()).to_vec();
         auth_data.push(0xC1); // UP, AT, ED
         auth_data.extend_from_slice(&[0, 0, 0, 1]);
         auth_data.extend_from_slice(&[0u8; 16]);
@@ -621,15 +642,33 @@ mod tests {
     #[test]
     fn test_read_make_credential_empty_credential_id_is_error() {
         let mut response = vec![0x00u8];
-        let mut auth_data = vec![0x11u8; 32];
+        let mut auth_data = Sha256::digest(HOST.as_bytes()).to_vec();
         auth_data.push(0x41); // UP, AT
         auth_data.extend_from_slice(&[0, 0, 0, 1]);
         auth_data.extend_from_slice(&[0u8; 16]);
         auth_data.extend_from_slice(&[0, 0]); // credential id length 0
         let map = Value::Map(vec![(Value::Integer(2u64.into()), Value::Bytes(auth_data))]);
         ciborium::ser::into_writer(&map, &mut response).unwrap();
-        let e = read_make_credential(&response, false).unwrap_err().to_string();
+        let e = read_make_credential(&response, HOST, false).unwrap_err().to_string();
         assert!(e.contains("empty credential ID"), "{e}");
+    }
+
+    #[test]
+    fn test_read_make_credential_wrong_rp_id_hash_is_error_with_credential_id() {
+        let pub_key = p256::SecretKey::from_slice(&[0x42; 32]).unwrap().public_key();
+        let response = make_credential_response(&cose_bytes(&pub_key));
+        for want_key in [false, true] {
+            let e = read_make_credential(&response, "other.example", want_key)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("credential id abcd"), "{e}");
+            assert!(e.contains("rpId other.example"), "{e}");
+            assert!(e.contains("rpIdHash"), "{e}");
+        }
+        let mut out = Vec::new();
+        let e = finish_make_credential(&response, "other.example", false, None, &mut out).unwrap_err();
+        assert!(e.to_string().contains("credential id abcd"), "{e}");
+        assert_eq!(out, b"");
     }
 
     fn cose_bytes(pub_key: &p256::PublicKey) -> Vec<u8> {
@@ -646,7 +685,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pub.pem");
 
-        finish_make_credential(&response, false, Some(&path), std::io::sink()).unwrap();
+        finish_make_credential(&response, HOST, false, Some(&path), std::io::sink()).unwrap();
 
         let pem = std::fs::read_to_string(&path).unwrap();
         assert_eq!(p256::PublicKey::from_public_key_pem(&pem).unwrap(), pub_key);
@@ -658,7 +697,7 @@ mod tests {
         let pub_key = p256::SecretKey::from_slice(&[0x42; 32]).unwrap().public_key();
         let response = make_credential_response(&cose_bytes(&pub_key));
 
-        let out = read_make_credential(&response, true).unwrap();
+        let out = read_make_credential(&response, HOST, true).unwrap();
         assert_eq!(out.credential_id, "abcd");
         assert_eq!(
             p256::PublicKey::from_public_key_pem(&out.public_key_pem.unwrap()).unwrap(),
@@ -666,7 +705,7 @@ mod tests {
         );
 
         // Without `want_key` the key is not read.
-        let out = read_make_credential(&response, false).unwrap();
+        let out = read_make_credential(&response, HOST, false).unwrap();
         assert_eq!(out.credential_id, "abcd");
         assert_eq!(out.public_key_pem, None);
     }
@@ -675,8 +714,11 @@ mod tests {
     #[test]
     fn test_finish_make_credential_plain_ignores_bad_cose_key() {
         let response = make_credential_response(&[0xF6]); // CBOR null
-        finish_make_credential(&response, false, None, std::io::sink()).unwrap();
-        assert_eq!(read_make_credential(&response, false).unwrap().credential_id, "abcd");
+        finish_make_credential(&response, HOST, false, None, std::io::sink()).unwrap();
+        assert_eq!(
+            read_make_credential(&response, HOST, false).unwrap().credential_id,
+            "abcd"
+        );
     }
 
     #[test]
@@ -686,7 +728,7 @@ mod tests {
         let path = dir.path().join("pub.pem");
 
         for (json, out) in [(true, None), (false, Some(path.as_path()))] {
-            let err = finish_make_credential(&response, json, out, std::io::sink()).unwrap_err();
+            let err = finish_make_credential(&response, HOST, json, out, std::io::sink()).unwrap_err();
             assert!(
                 matches!(err, SoloError::MalformedResponse(_)),
                 "unexpected error: {err}"
@@ -709,7 +751,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("missing-dir").join("pub.pem");
 
-        let err = finish_make_credential(&response, false, Some(&path), std::io::sink()).unwrap_err();
+        let err = finish_make_credential(&response, HOST, false, Some(&path), std::io::sink()).unwrap_err();
         assert!(matches!(err, SoloError::IoError(_)), "unexpected error: {err}");
         let text = err.to_string();
         assert!(text.contains("cannot write public key"));
@@ -728,7 +770,7 @@ mod tests {
         let path = dir.path().join("missing-dir").join("pub.pem");
         let mut out = Vec::new();
 
-        let err = finish_make_credential(&response, false, Some(&path), &mut out).unwrap_err();
+        let err = finish_make_credential(&response, HOST, false, Some(&path), &mut out).unwrap_err();
 
         assert!(matches!(err, SoloError::IoError(_)), "unexpected error: {err}");
         assert_eq!(String::from_utf8(out).unwrap(), "abcd\n");
@@ -754,7 +796,7 @@ mod tests {
 
         for json in [false, true] {
             let path = dir.path().join(format!("pub{json}.pem"));
-            let err = finish_make_credential(&response, json, Some(&path), FailingWriter).unwrap_err();
+            let err = finish_make_credential(&response, HOST, json, Some(&path), FailingWriter).unwrap_err();
             assert!(matches!(err, SoloError::Stdout(_)), "unexpected error: {err}");
             let pem = std::fs::read_to_string(&path).unwrap();
             assert_eq!(p256::PublicKey::from_public_key_pem(&pem).unwrap(), pub_key);
@@ -771,7 +813,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("missing-dir").join("pub.pem");
 
-        let err = finish_make_credential(&response, false, Some(&path), FailingWriter).unwrap_err();
+        let err = finish_make_credential(&response, HOST, false, Some(&path), FailingWriter).unwrap_err();
 
         assert!(matches!(err, SoloError::IoError(_)), "unexpected error: {err}");
         let text = err.to_string();
@@ -785,11 +827,11 @@ mod tests {
         let response = make_credential_response(&cose_bytes(&pub_key));
 
         let mut out = Vec::new();
-        finish_make_credential(&response, false, None, &mut out).unwrap();
+        finish_make_credential(&response, HOST, false, None, &mut out).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), "abcd\n");
 
         let mut out = Vec::new();
-        finish_make_credential(&response, true, None, &mut out).unwrap();
+        finish_make_credential(&response, HOST, true, None, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["credential_id"], "abcd");
@@ -809,7 +851,7 @@ mod tests {
     /// A getAssertion answer whose hmac-secret output is `plain`, encrypted with `secret`.
     fn assertion_pairs(secret: &[u8; 32], plain: &[u8]) -> Vec<(Value, Value)> {
         let enc = aes256_cbc_encrypt(secret, plain).unwrap();
-        let mut auth_data = vec![0x11; 32]; // rpIdHash
+        let mut auth_data = Sha256::digest(HOST.as_bytes()).to_vec(); // rpIdHash
         auth_data.push(FLAG_ED);
         auth_data.extend_from_slice(&[0, 0, 0, 1]); // signCount
         ciborium::ser::into_writer(
@@ -832,14 +874,26 @@ mod tests {
         let hex = hex::encode(&plain);
 
         let mut out = Vec::new();
-        finish_challenge_response(&pairs, &secret, false, &mut out).unwrap();
+        finish_challenge_response(&pairs, HOST, &secret, false, &mut out).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), format!("{hex}\n"));
 
         let mut out = Vec::new();
-        finish_challenge_response(&pairs, &secret, true, &mut out).unwrap();
+        finish_challenge_response(&pairs, HOST, &secret, true, &mut out).unwrap();
         let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(v, serde_json::json!({ "hmac_output": hex }));
         assert_eq!(out.last(), Some(&b'\n'));
+    }
+
+    #[test]
+    fn test_finish_challenge_response_wrong_rp_id_hash_is_error() {
+        let secret: [u8; 32] = rand::random();
+        let pairs = assertion_pairs(&secret, &[7u8; 32]);
+        let mut out = Vec::new();
+        let e = finish_challenge_response(&pairs, "other.example", &secret, false, &mut out).unwrap_err();
+        let text = e.to_string();
+        assert!(text.contains("not for the rpId other.example"), "{text}");
+        assert!(text.contains("rpIdHash"), "{text}");
+        assert_eq!(out, b"");
     }
 
     #[test]
