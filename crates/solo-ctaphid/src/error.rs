@@ -18,6 +18,10 @@ pub enum Error {
     #[error("Protocol error: {0}")]
     Protocol(String),
 
+    /// The key answered with a `CTAPHID_ERROR` frame. Holds the error code byte.
+    #[error("Protocol error: CTAPHID error: {0:02x}")]
+    Ctaphid(u8),
+
     #[error("Timeout waiting for device response")]
     Timeout,
 }

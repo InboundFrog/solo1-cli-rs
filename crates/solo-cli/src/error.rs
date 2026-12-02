@@ -188,4 +188,11 @@ mod tests {
         assert!(matches!(e, SoloError::Transport(_)));
         assert_eq!(e.to_string(), "Protocol error: bad frame");
     }
+
+    #[test]
+    fn test_ctaphid_error_keeps_code_and_text() {
+        let e = SoloError::from(solo1::Error::Transport(solo_ctaphid::Error::Ctaphid(0x01)));
+        assert!(matches!(e, SoloError::Transport(solo_ctaphid::Error::Ctaphid(0x01))));
+        assert_eq!(e.to_string(), "Protocol error: CTAPHID error: 01");
+    }
 }

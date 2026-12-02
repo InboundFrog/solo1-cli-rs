@@ -162,14 +162,14 @@ impl FirmwareVersion {
         Self { major, minor, patch }
     }
 
-    /// Parse a version string of the form `major.minor.patch` (an optional
+    /// Parse a version string of the form `major.minor.patch` (one optional
     /// leading `v` is stripped).
     ///
     /// # Errors
     /// Returns [`Error::Firmware`] if the string does not have exactly
     /// three dot-separated components, or any component is not a valid `u32`.
     pub fn parse(s: &str) -> Result<Self> {
-        let mut parts = s.trim_start_matches('v').split('.');
+        let mut parts = s.strip_prefix('v').unwrap_or(s).split('.');
         let (Some(major), Some(minor), Some(patch), None) = (parts.next(), parts.next(), parts.next(), parts.next())
         else {
             return Err(Error::Firmware(format!("Invalid version string: {s}")));
@@ -618,7 +618,7 @@ fn parse_attestation_key(raw: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     Ok(key)
 }
 
-/// Merge multiple Intel HEX files into one output HEX file.
+/// Merge multiple Intel HEX files and return the merged HEX text.
 ///
 /// Matches the Python reference (operations.py mergehex) which:
 /// 1. Merges all input HEX files (later ones override earlier on overlap)
@@ -639,33 +639,18 @@ fn parse_attestation_key(raw: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
 ///   [+40]:  8 bytes cert size (little-endian u64)
 ///   [+48]:  N bytes certificate
 ///
-/// # Errors
-/// Returns [`Error::Firmware`] if only one of `attestation_key` and
-/// `attestation_cert` is provided, an attestation key or certificate file
-/// cannot be read or is invalid (malformed hex key, or a certificate shorter
-/// than 100 bytes), an input HEX file cannot be read or parsed, an address
-/// overflows 32 bits, the merged image would need more than [`MAX_IMAGE_PAGES`]
-/// pages, or the output file cannot be written.
-pub fn merge_hex_files(
-    inputs: &[&Path],
-    output: &Path,
-    attestation_key: Option<&Path>,
-    attestation_cert: Option<&Path>,
-) -> Result<()> {
-    let text = merge_hex_text(inputs, attestation_key, attestation_cert)?;
-    std::fs::write(output, text.as_bytes())?;
-    Ok(())
-}
-
-/// Merge Intel HEX files and return the merged HEX text without writing it.
-///
-/// This does the same work as [`merge_hex_files`], so the caller can choose
-/// how to write the text. That matters when an attestation key was given,
-/// because the text then holds the private key.
+/// This does not write a file, so the caller picks how to write the text.
+/// That matters when an attestation key was given, because the text then
+/// holds the private key.
 ///
 /// # Errors
-/// Returns the same errors as [`merge_hex_files`], except those for writing
-/// the output file.
+/// Returns [`Error::Io`] if an attestation key or certificate file, or an
+/// input HEX file, cannot be read. Returns [`Error::Firmware`] if only one of
+/// `attestation_key` and `attestation_cert` is provided, an attestation key
+/// or certificate is invalid (malformed hex key, or a certificate shorter
+/// than 100 bytes), an input HEX file cannot be parsed, an address overflows
+/// 32 bits, or the merged image would need more than [`MAX_IMAGE_PAGES`]
+/// pages.
 pub fn merge_hex_text(
     inputs: &[&Path],
     attestation_key: Option<&Path>,
@@ -968,15 +953,12 @@ mod tests {
     #[test]
     fn test_firmware_version_parse_rejects_bad_input() {
         for bad in [
-            "", "1.2", "1.2.3.4", "1..3", "a.2.3", "1.b.3", "1.2.c", "1.2.-3", "1.2.3 ",
+            "", "1.2", "1.2.3.4", "1..3", "a.2.3", "1.b.3", "1.2.c", "1.2.-3", "1.2.3 ", "vv1.2.3", "vvv4.1.5",
         ] {
             assert!(FirmwareVersion::parse(bad).is_err(), "{bad:?} should be rejected");
         }
-        // Every leading `v` is stripped.
-        assert_eq!(
-            FirmwareVersion::parse("vv1.2.3").unwrap(),
-            FirmwareVersion::new(1, 2, 3)
-        );
+        assert_eq!(FirmwareVersion::parse("v4.1.5").unwrap(), FirmwareVersion::new(4, 1, 5));
+        assert_eq!(FirmwareVersion::parse("4.1.5").unwrap(), FirmwareVersion::new(4, 1, 5));
     }
 
     #[test]
