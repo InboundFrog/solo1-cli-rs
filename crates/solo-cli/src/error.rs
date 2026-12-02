@@ -93,7 +93,7 @@ impl From<solo1::Error> for SoloError {
     fn from(e: solo1::Error) -> Self {
         match e {
             solo1::Error::Transport(t) => t.into(),
-            solo1::Error::Device(m) => Self::DeviceError(m),
+            solo1::Error::Device(m) | solo1::Error::DeviceNotFound(m) => Self::DeviceError(m),
             solo1::Error::InvalidHex(e) => Self::InvalidHex(e),
             solo1::Error::Firmware(m) => Self::FirmwareError(m),
             solo1::Error::Usb(e) => Self::UsbError(e),
