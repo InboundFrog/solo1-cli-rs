@@ -100,7 +100,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PINs with non-ASCII characters are now put into Unicode NFC form before use, as CTAP 2.1 requires. The tool warns
   when this changes what was typed, because tools that do not normalize will then see a different PIN. (#131)
 - `key update` now reconnects to the selected serial after entering the bootloader, honours `--timeout`, and retries
-  until the device returns. While it retries, it prints each new error to stderr. (#103, #130)
+  until the device returns. Failed tries are logged at debug level (see `--verbose`); if the time runs out, the last
+  failure is shown once. (#103, #130, #191)
 - The `sign-file` help text now says that the credential id is hex. (#106)
 - `key rng feedkernel` now prints the kernel entropy count as a decimal number, without a misleading `0x` prefix. (#102)
 - Firmware writes to the Solo 1 bootloader now fail on a flash address overflow instead of repeatedly writing to the
