@@ -1,4 +1,4 @@
-/// Clap CLI structure for the `solo` tool.
+//! Clap CLI structure for the `solo` tool.
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
@@ -57,7 +57,7 @@ pub struct Cli {
     #[arg(long, short = 'v', global = true)]
     pub verbose: bool,
 
-    /// Timeout in seconds for device responses (default: 30)
+    /// Timeout in seconds for device responses
     #[arg(long, global = true, default_value = "30")]
     pub timeout: u64,
 
@@ -169,7 +169,7 @@ pub enum Commands {
 #[derive(Args, Debug)]
 pub struct KeyArgs {
     /// Serial number of device to use
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub serial: Option<String>,
 
     /// Output results as JSON (for scripting)
@@ -331,7 +331,7 @@ pub enum CredentialCommands {
 pub struct ProgramArgs {
     /// Serial number of device to use. For dfu and aux leave-dfu: the USB serial of the ST DFU device
     /// (0483:df11), which may not be the serial that solo ls shows. Needed when more than one is connected.
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub serial: Option<String>,
 
     #[command(subcommand)]
@@ -401,6 +401,15 @@ mod tests {
 
     /// Bytes that give `+`, `/`, `-` and `_` in the base64 forms: 0xfb 0xff 0xbf 0xfe.
     const BYTES: [u8; 4] = [0xfb, 0xff, 0xbf, 0xfe];
+
+    #[test]
+    fn timeout_help_shows_default_once() {
+        use clap::CommandFactory as _;
+        let help = Cli::command().render_help().to_string();
+        let line = help.lines().find(|l| l.contains("--timeout")).unwrap();
+        assert_eq!(line.matches("30").count(), 1, "{line}");
+        assert!(line.contains("[default: 30]"), "{line}");
+    }
 
     #[test]
     fn hex_is_read_as_hex() {
@@ -507,5 +516,33 @@ mod tests {
     #[test]
     fn bad_credential_id_is_rejected_by_clap() {
         assert!(Cli::try_parse_from(["solo", "key", "sign-file", "!!", "f"]).is_err());
+    }
+
+    #[test]
+    fn program_serial_after_subcommand() {
+        let serial = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
+            Commands::Program(p) => p.serial,
+            other => panic!("{other:?}"),
+        };
+        let want = Some("x".to_owned());
+        assert_eq!(serial(&["solo", "program", "--serial", "x", "dfu", "f.hex"]), want);
+        assert_eq!(serial(&["solo", "program", "dfu", "--serial", "x", "f.hex"]), want);
+        assert_eq!(serial(&["solo", "program", "aux", "leave-dfu", "--serial", "x"]), want);
+    }
+
+    #[test]
+    fn key_serial_after_subcommand() {
+        let serial = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
+            Commands::Key(k) => k.serial,
+            other => panic!("{other:?}"),
+        };
+        let want = Some("x".to_owned());
+        assert_eq!(serial(&["solo", "key", "--serial", "x", "version"]), want);
+        assert_eq!(serial(&["solo", "key", "version", "--serial", "x"]), want);
+    }
+
+    #[test]
+    fn command_definition_is_valid() {
+        <Cli as clap::CommandFactory>::command().debug_assert();
     }
 }

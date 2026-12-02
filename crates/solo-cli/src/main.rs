@@ -162,6 +162,21 @@ fn refuse_json(cmd: &KeyCommands, json: bool) -> error::Result<()> {
     Ok(())
 }
 
+/// Run `key probe`. The input is checked and read once, before a device is opened:
+/// a bad hash type or file is a usage error, and a pipe or `/dev/stdin` is not read twice.
+fn run_probe(
+    serial: Option<&str>,
+    hash_type: &str,
+    filename: &std::path::Path,
+    json: bool,
+    timeout: std::time::Duration,
+) -> error::Result<()> {
+    let (hash_type, data) = key::read_probe_input(hash_type, filename)?;
+    let key = Key::open(serial, timeout)?;
+    key.require(Model::Solo1, "key probe")?;
+    key::cmd_probe(&key.hid, hash_type, &data, json, &mut std::io::stdout().lock())
+}
+
 fn sign_file_to_stdio(
     hid: &impl solo_ctaphid::HidDevice,
     credential_id: &[u8],
@@ -188,6 +203,9 @@ fn run_key_command(
 ) -> error::Result<()> {
     // Refuse `--json` first: no device is opened and nothing is sent to a key.
     refuse_json(&cmd, json)?;
+    if let KeyCommands::Probe { hash_type, filename } = &cmd {
+        return run_probe(serial, hash_type, filename, json, timeout);
+    }
 
     // Every key subcommand talks to a device, so open it once here.
     // Vendor commands depend on the model (Solo 1 and Solo 2 reuse codes), so
@@ -263,10 +281,8 @@ fn run_key_command(
             key::cmd_disable_updates(hid)?;
         }
 
-        KeyCommands::Probe { hash_type, filename } => {
-            key.require(Model::Solo1, "key probe")?;
-            key::cmd_probe(hid, &hash_type, &filename, json, &mut std::io::stdout().lock())?;
-        }
+        // Handled above, before the device is opened.
+        KeyCommands::Probe { .. } => {}
 
         KeyCommands::SignFile {
             credential_id,
@@ -540,6 +556,22 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, error::SoloError::Usage(_)), "{err}");
         assert!(err.to_string().contains("`key wink` has no JSON output"), "{err}");
+    }
+
+    /// Same as above for `probe`: bad input fails before `Key::open`.
+    #[test]
+    fn run_key_command_refuses_bad_probe_input_before_opening_a_device() {
+        let err = run_key_command(
+            Some("no-such-serial"),
+            KeyCommands::Probe {
+                hash_type: "md5".into(),
+                filename: "/nonexistent".into(),
+            },
+            false,
+            std::time::Duration::from_secs(1),
+        )
+        .unwrap_err();
+        assert!(matches!(err, error::SoloError::Usage(_)), "{err}");
     }
 
     #[test]
