@@ -1,15 +1,9 @@
 use super::common::with_host_hint;
 use crate::error::{Result, SoloError};
 use crate::output::{MakeCredentialOutput, write_json};
-use ctap2::authdata::{AuthenticatorData, FLAG_ED};
-use ctap2::cbor::{cbor_bytes, cbor_text, expect_map, find_int_key, find_text_key, int_map};
-use ctap2::{aes256_cbc_decrypt, aes256_cbc_encrypt, ecdh_shared_secret, parse_cbor_map_response};
-use p256::elliptic_curve::Generate;
-use sha2::{Digest, Sha256};
 use solo_ctaphid::HidDevice;
 use std::io::Write;
 use std::path::Path;
-use zeroize::Zeroizing;
 
 /// Create a FIDO2 credential with hmac-secret extension.
 ///
@@ -105,79 +99,11 @@ fn finish_make_credential(
     printed
 }
 
-/// Decrypt the hmac-secret extension output returned by the authenticator.
-///
-/// The authenticator encrypts the HMAC output with AES-256-CBC using the
-/// shared secret and a zero IV. `encrypted` must be 32 or 64 bytes (one or
-/// two HMAC-SHA-256 outputs). Returns the decrypted bytes.
-fn decrypt_hmac_secret(shared_secret: &[u8; 32], encrypted: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-    if encrypted.len() != 32 && encrypted.len() != 64 {
-        return Err(SoloError::MalformedResponse(format!(
-            "hmac-secret encrypted output has unexpected length: {}",
-            encrypted.len()
-        )));
-    }
-
-    Ok(aes256_cbc_decrypt(shared_secret, encrypted)?)
-}
-
-/// Build the hmac-secret extension input for a getAssertion request.
-///
-/// This performs steps 1 to 6 of the hmac-secret protocol:
-///
-/// - Step 1: compute salt = SHA-256(challenge).
-/// - Steps 2 to 4: run ECDH with the device key. This gives the
-///   `shared_secret` and the ephemeral COSE public key.
-/// - Step 5: compute saltEnc = AES-256-CBC(key=`shared_secret`, IV=0x00 repeated 16 times, data=salt).
-/// - Step 6: compute saltAuth = HMAC-SHA-256(`shared_secret`, saltEnc), truncated to the first 16 bytes.
-///
-/// Returns the hmac-secret extension map `{1: keyAgreement, 2: saltEnc, 3: saltAuth}`
-/// and the `shared_secret` needed to decrypt the authenticator's response.
-fn prepare_hmac_secret_input(
-    dev_pub_key: &p256::PublicKey,
-    challenge: &str,
-) -> Result<(ciborium::value::Value, Zeroizing<[u8; 32]>)> {
-    let platform_scalar = Zeroizing::new(p256::NonZeroScalar::generate_from_rng(&mut rand::rng()));
-    prepare_hmac_secret_input_with_scalar(dev_pub_key, challenge, &platform_scalar)
-}
-
-/// Scalar-parameterized implementation of [`prepare_hmac_secret_input`];
-/// tests call this directly with a fixed scalar.
-fn prepare_hmac_secret_input_with_scalar(
-    dev_pub_key: &p256::PublicKey,
-    challenge: &str,
-    platform_scalar: &p256::NonZeroScalar,
-) -> Result<(ciborium::value::Value, Zeroizing<[u8; 32]>)> {
-    let salt: [u8; 32] = Sha256::digest(challenge.as_bytes()).into();
-
-    let (shared_secret, ephemeral_cose_key) = ecdh_shared_secret(dev_pub_key, platform_scalar)?;
-
-    // saltEnc = AES-256-CBC(shared_secret, IV=0, salt) — 32 bytes (2 AES blocks)
-    let salt_enc = aes256_cbc_encrypt(&shared_secret, &salt)?;
-
-    // saltAuth = HMAC-SHA-256(shared_secret, saltEnc)[0..16]
-    let salt_auth = ctap2::pin_uv_auth(shared_secret.as_slice(), &salt_enc)?;
-
-    // hmac-secret extension input: {1: keyAgreement, 2: saltEnc, 3: saltAuth}
-    let hmac_secret_ext = int_map([
-        (1, ephemeral_cose_key),
-        (2, cbor_bytes(salt_enc)),
-        (3, cbor_bytes(salt_auth)),
-    ]);
-
-    Ok((hmac_secret_ext, shared_secret))
-}
-
 /// HMAC-secret challenge-response using CTAP2 getAssertion with hmac-secret extension.
 ///
-/// Protocol (per CTAP2 spec and fido2 hmac-secret extension):
-///   1–6. Handled by `prepare_hmac_secret_input`: salt derivation, ECDH, encrypt+auth
-///   7. Send getAssertion (0x02) CBOR with:
-///        rpId, clientDataHash, allowList[credentialId],
-///        extensions: {"hmac-secret": {1: ephemeralPub, 2: saltEnc, 3: saltAuth}}
-///   8. Parse authData from response; if ED flag set, decrypt the hmac-secret output:
-///        output = AES-256-CBC-decrypt(shared_secret, IV=0x00*16, `encrypted_output`)
-///   9. Print output as hex
+/// The protocol part is `ctap2::hmac_secret::hmac_secret_challenge_response`. This function
+/// prints the touch prompt before the getAssertion request, adds the host hint to an
+/// authenticator error and prints the output as hex (or as JSON).
 ///
 /// # Errors
 /// Returns an error if key agreement or the getAssertion request fails, if the response is
@@ -192,101 +118,16 @@ pub fn cmd_challenge_response(
     json: bool,
     out: impl Write,
 ) -> Result<()> {
-    use ciborium::value::Value;
-    use sha2::Digest as _;
+    let hmac_output = ctap2::hmac_secret::hmac_secret_challenge_response(hid, credential_id, challenge, host, || {
+        crate::errln!("Touch your authenticator to generate a response...");
+    })
+    .map_err(|e| with_host_hint(e.into(), host))?;
 
-    let cred_id_bytes = credential_id.to_vec();
-
-    // ── Steps 1–6: getKeyAgreement → prepare hmac-secret extension input ─────
-    let dev_pub_key = ctap2::get_key_agreement(hid)?;
-    let (hmac_secret_ext, shared_secret) = prepare_hmac_secret_input(&dev_pub_key, challenge)?;
-
-    // ── Step 7: Build and send getAssertion request ───────────────────────────
-    // clientDataHash is a fixed value. The device does not check it for hmac-secret.
-    let client_data_hash: Vec<u8> = Sha256::digest(b"solo1_challenge_response").to_vec();
-
-    // getAssertion CBOR map:
-    //   0x01: rpId
-    //   0x02: clientDataHash
-    //   0x03: allowList  [{type: "public-key", id: cred_id_bytes}]
-    //   0x04: extensions {"hmac-secret": hmac_secret_ext}
-    let get_assertion_cbor = int_map([
-        (0x01, cbor_text(host)),
-        (0x02, cbor_bytes(client_data_hash)),
-        (
-            0x03,
-            Value::Array(vec![Value::Map(vec![
-                (cbor_text("type"), cbor_text("public-key")),
-                (cbor_text("id"), cbor_bytes(cred_id_bytes)),
-            ])]),
-        ),
-        (0x04, Value::Map(vec![(cbor_text("hmac-secret"), hmac_secret_ext)])),
-    ]);
-
-    crate::errln!("Touch your authenticator to generate a response...");
-
-    // CTAP2 getAssertion (0x02)
-    let ga_response = ctap2::ctap2_call(hid, 0x02, &get_assertion_cbor)?;
-
-    // ── Step 8: Parse authData from getAssertion response ────────────────────
-    let ga_pairs = parse_cbor_map_response(&ga_response, "getAssertion").map_err(|e| with_host_hint(e.into(), host))?;
-
-    finish_challenge_response(&ga_pairs, host, &shared_secret, json, out)
+    finish_challenge_response(&hmac_output, json, out)
 }
 
-/// Read the hmac-secret output from the parsed getAssertion response, decrypt it
-/// with `shared_secret` and write it to `out` as hex (or as JSON). It refuses an
-/// answer whose rpIdHash is not that of `host`.
-fn finish_challenge_response(
-    ga_pairs: &[(ciborium::value::Value, ciborium::value::Value)],
-    host: &str,
-    shared_secret: &[u8; 32],
-    json: bool,
-    mut out: impl Write,
-) -> Result<()> {
-    use ciborium::value::Value;
-
-    // authData is at key 0x02 in the getAssertion response
-    let Some(Value::Bytes(auth_data)) = find_int_key(ga_pairs, 0x02) else {
-        return Err(SoloError::MalformedResponse(
-            "getAssertion response missing authData (key 0x02)".into(),
-        ));
-    };
-
-    let parsed = AuthenticatorData::parse(auth_data)?;
-
-    if !parsed.is_for_rp_id(host) {
-        return Err(SoloError::MalformedResponse(format!(
-            "getAssertion authData is not for the rpId {host} (rpIdHash does not match)"
-        )));
-    }
-
-    if parsed.flags & FLAG_ED == 0 {
-        return Err(SoloError::MalformedResponse(
-            "authData ED flag not set — no extensions data in response".into(),
-        ));
-    }
-
-    // The extensions CBOR follows the fixed header
-    let ext_cbor_bytes = parsed.trailing;
-    let ext_val: Value = ciborium::de::from_reader(ext_cbor_bytes)?;
-
-    let ext_pairs = expect_map(ext_val, "getAssertion extensions")?;
-
-    // Find the "hmac-secret" key in the extensions.
-    let hmac_secret_enc = match find_text_key(&ext_pairs, "hmac-secret") {
-        Some(Value::Bytes(b)) => b.clone(),
-        _ => {
-            return Err(SoloError::MalformedResponse(
-                "hmac-secret missing from authData extensions".into(),
-            ));
-        }
-    };
-
-    // ── Step 8 (cont): Decrypt the hmac-secret output ────────────────────────
-    let hmac_output = decrypt_hmac_secret(shared_secret, &hmac_secret_enc)?;
-
-    // ── Step 9: Print the HMAC output as hex ────────────────────────────────
+/// Write the decrypted hmac-secret output to `out` as hex (or as JSON).
+fn finish_challenge_response(hmac_output: &[u8], json: bool, mut out: impl Write) -> Result<()> {
     let hmac_output_hex = hex::encode(
         hmac_output
             .get(..32)
@@ -319,7 +160,10 @@ mod tests {
     )]
     use super::*;
     use ciborium::value::Value;
-    use ctap2::cose_to_public_key;
+    use ctap2::cbor::{cbor_text, int_map};
+    use ctap2::{cose_to_public_key, ecdh_shared_secret};
+    use p256::elliptic_curve::Generate;
+    use sha2::{Digest, Sha256};
 
     /// Build a COSE key map (integer-keyed) from a `p256::PublicKey`.
     fn cose_pairs_from_pub(pub_key: &p256::PublicKey) -> Vec<(Value, Value)> {
@@ -442,100 +286,6 @@ mod tests {
         // y coordinate
         let got_y = find_bytes_by_int_key(&cose_pairs, -3).expect("COSE key missing y (-3)");
         assert_eq!(got_y, expected_y, "COSE key y coordinate mismatch");
-    }
-
-    /// Verify that `prepare_hmac_secret_input` produces correctly structured output:
-    /// - The map has integer keys 1, 2, 3
-    /// - saltEnc is 32 bytes
-    /// - saltAuth is 16 bytes
-    /// - saltEnc decrypts to SHA-256(challenge) using the shared secret
-    /// - saltAuth equals HMAC-SHA-256(shared_secret, saltEnc)[0..16]
-    #[test]
-    fn prepare_hmac_secret_input_output_is_correct() {
-        use hmac::{Hmac, KeyInit as _, Mac as _};
-
-        let challenge = "test-challenge";
-        let expected_salt: [u8; 32] = Sha256::digest(challenge.as_bytes()).into();
-
-        let dev_secret = p256::SecretKey::generate_from_rng(&mut rand::rng());
-        let dev_pub = dev_secret.public_key();
-        let platform_secret = p256::SecretKey::generate_from_rng(&mut rand::rng());
-        let platform_scalar = platform_secret.to_nonzero_scalar();
-
-        let (hmac_ext, shared_secret) = prepare_hmac_secret_input_with_scalar(&dev_pub, challenge, &platform_scalar)
-            .expect("prepare_hmac_secret_input_with_scalar failed");
-
-        // The result must be a CBOR map
-        let Value::Map(ext_pairs) = hmac_ext else {
-            panic!("hmac-secret extension is not a CBOR map")
-        };
-
-        // Keys 1, 2, 3 must be present
-        let has_key = |k: i64| {
-            ext_pairs.iter().any(|(ek, _)| {
-                if let Value::Integer(i) = ek {
-                    let ki: i64 = (*i).try_into().unwrap_or(i64::MIN);
-                    ki == k
-                } else {
-                    false
-                }
-            })
-        };
-        assert!(has_key(1), "hmac-secret map missing key 1 (keyAgreement)");
-        assert!(has_key(2), "hmac-secret map missing key 2 (saltEnc)");
-        assert!(has_key(3), "hmac-secret map missing key 3 (saltAuth)");
-
-        // saltEnc must be 32 bytes
-        let salt_enc = find_bytes_by_int_key(&ext_pairs, 2).expect("saltEnc (key 2) missing");
-        assert_eq!(salt_enc.len(), 32, "saltEnc must be 32 bytes");
-
-        // saltAuth must be 16 bytes
-        let salt_auth = find_bytes_by_int_key(&ext_pairs, 3).expect("saltAuth (key 3) missing");
-        assert_eq!(salt_auth.len(), 16, "saltAuth must be 16 bytes");
-
-        // Decrypt saltEnc and verify it equals SHA-256(challenge)
-        let decrypted = aes256_cbc_decrypt(&shared_secret, &salt_enc).expect("decrypt failed");
-        assert_eq!(
-            decrypted.as_slice(),
-            expected_salt,
-            "Decrypted saltEnc must equal SHA-256(challenge)"
-        );
-
-        // Recompute saltAuth and verify it matches
-        let mut mac = Hmac::<Sha256>::new_from_slice(shared_secret.as_slice()).expect("HMAC init failed");
-        mac.update(&salt_enc);
-        let mac_result = mac.finalize().into_bytes();
-        let expected_salt_auth = &mac_result[..16];
-        assert_eq!(
-            salt_auth.as_slice(),
-            expected_salt_auth,
-            "saltAuth must equal HMAC-SHA-256(shared_secret, saltEnc)[0..16]"
-        );
-    }
-
-    /// Verify that the shared secret computed by `prepare_hmac_secret_input_with_scalar`
-    /// matches the shared secret the device side would compute.
-    #[test]
-    fn prepare_hmac_secret_input_shared_secret_matches_device() {
-        let challenge = "another-test-challenge";
-        let dev_secret = p256::SecretKey::generate_from_rng(&mut rand::rng());
-        let dev_pub = dev_secret.public_key();
-        let platform_secret = p256::SecretKey::generate_from_rng(&mut rand::rng());
-        let platform_scalar = platform_secret.to_nonzero_scalar();
-        let platform_pub = platform_secret.public_key();
-
-        let (_hmac_ext, platform_shared) = prepare_hmac_secret_input_with_scalar(&dev_pub, challenge, &platform_scalar)
-            .expect("prepare_hmac_secret_input_with_scalar failed");
-
-        // Device computes the same shared secret from the platform's public key
-        let dev_scalar = dev_secret.to_nonzero_scalar();
-        let dev_shared_point = p256::ecdh::diffie_hellman(&dev_scalar, platform_pub.as_affine());
-        let device_shared: [u8; 32] = Sha256::digest(dev_shared_point.raw_secret_bytes()).into();
-
-        assert_eq!(
-            *platform_shared, device_shared,
-            "Shared secret from prepare_hmac_secret_input must match device-side computation"
-        );
     }
 
     /// The host that the test responses are made for.
@@ -727,52 +477,35 @@ mod tests {
         assert!(!path.exists());
     }
 
-    /// A getAssertion answer whose hmac-secret output is `plain`, encrypted with `secret`.
-    fn assertion_pairs(secret: &[u8; 32], plain: &[u8]) -> Vec<(Value, Value)> {
-        let enc = aes256_cbc_encrypt(secret, plain).unwrap();
-        let mut auth_data = Sha256::digest(HOST.as_bytes()).to_vec(); // rpIdHash
-        auth_data.push(FLAG_ED);
-        auth_data.extend_from_slice(&[0, 0, 0, 1]); // signCount
-        ciborium::ser::into_writer(
-            &Value::Map(vec![(cbor_text("hmac-secret"), cbor_bytes(enc))]),
-            &mut auth_data,
-        )
-        .unwrap();
-        vec![(Value::Integer(2u64.into()), cbor_bytes(auth_data))]
-    }
-
     #[test]
     fn test_finish_challenge_response_text_and_json() {
         use rand::TryRng;
 
-        let secret: [u8; 32] = rand::random();
         let mut plain: Vec<u8> = vec![0u8; 32];
         rand::rng().try_fill_bytes(&mut plain);
-
-        let pairs = assertion_pairs(&secret, &plain);
         let hex = hex::encode(&plain);
 
         let mut out = Vec::new();
-        finish_challenge_response(&pairs, HOST, &secret, false, &mut out).unwrap();
+        finish_challenge_response(&plain, false, &mut out).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), format!("{hex}\n"));
 
         let mut out = Vec::new();
-        finish_challenge_response(&pairs, HOST, &secret, true, &mut out).unwrap();
+        finish_challenge_response(&plain, true, &mut out).unwrap();
         let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(v, serde_json::json!({ "hmac_output": hex }));
         assert_eq!(out.last(), Some(&b'\n'));
     }
 
+    /// A 64-byte output prints only its first 32 bytes.
     #[test]
-    fn test_finish_challenge_response_wrong_rp_id_hash_is_error() {
-        let secret: [u8; 32] = rand::random();
-        let pairs = assertion_pairs(&secret, &[7u8; 32]);
+    fn test_finish_challenge_response_prints_first_32_bytes() {
+        let plain: Vec<u8> = (0..64).collect();
         let mut out = Vec::new();
-        let e = finish_challenge_response(&pairs, "other.example", &secret, false, &mut out).unwrap_err();
-        let text = e.to_string();
-        assert!(text.contains("not for the rpId other.example"), "{text}");
-        assert!(text.contains("rpIdHash"), "{text}");
-        assert_eq!(out, b"");
+        finish_challenge_response(&plain, false, &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("{}\n", hex::encode(&plain[..32]))
+        );
     }
 
     #[test]
