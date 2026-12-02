@@ -154,7 +154,7 @@ pub const SIGN_FILE_RP_ID: &str = "solokeys.dev";
 /// Returns an error if the file cannot be read, if the getAssertion request fails, if the
 /// response is missing the authData or the signature, if the authData is malformed, is not
 /// for `host` or lacks the user-present flag (no file is written then), if writing the
-/// `.sig` or `.authdata` file fails, or if writing to `out` or `err` fails.
+/// `.sig` or `.authdata` file fails, or if writing to `out` fails.
 pub fn cmd_sign_file(
     hid: &impl HidDevice,
     credential_id: &[u8],
@@ -285,7 +285,7 @@ fn check_ga_response(
         }
     };
 
-    // Progress lines ignore a failed stderr write. It must not lose the signature.
+    // A failed stderr write must not stop the signature from being saved.
     // Save raw signature to {filename}.sig
     let sig_path = with_suffix(filename, ".sig");
     let _ = writeln!(err, "Saving signature to {}", sig_path.display());
@@ -676,6 +676,33 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         cmd_sign_file(&device, &[0xab, 0xcd], SIGN_FILE_RP_ID, path, json, &mut out, &mut err).unwrap();
         (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+    }
+
+    /// A failed stderr write does not stop `cmd_sign_file`, before or after the button press.
+    #[test]
+    fn test_sign_file_ignores_stderr_failure() {
+        use solo_ctaphid::mock::MockDevice;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.bin");
+        std::fs::write(&path, b"test data\n").unwrap();
+        let auth_data = auth_data_for(SIGN_FILE_RP_ID);
+        let device = MockDevice::new(vec![Ok(ga_response(Some(&auth_data), Some(&[0xAA, 0xBB])))]);
+        let mut out = Vec::new();
+        // JSON mode, so the hash line also goes to `err`.
+        cmd_sign_file(
+            &device,
+            &[1],
+            SIGN_FILE_RP_ID,
+            &path,
+            true,
+            &mut out,
+            &mut FailingWriter,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(with_suffix(&path, ".sig")).unwrap(), vec![0xAA, 0xBB]);
+        assert_eq!(std::fs::read(with_suffix(&path, ".authdata")).unwrap(), auth_data);
+        let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["signature"], "aabb");
     }
 
     #[test]
