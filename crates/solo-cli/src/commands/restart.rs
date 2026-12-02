@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use super::key::common::is_bootloader;
 use super::key::get_device_version;
 use crate::error::{Result, SoloError};
+use solo_ctaphid::HidDeviceInfo;
 use solo1::firmware::FirmwareVersion;
 
 /// Pause between attempts to reconnect to the key.
@@ -113,6 +114,17 @@ fn wait_for_restart(
     })
 }
 
+/// The serial to use for every open after the first one in a command.
+///
+/// With `--serial`, that is `requested`. Without it, it is the USB serial of `first`, the key
+/// opened at the start, so a second key plugged in during the restart wait cannot make the
+/// open ambiguous. A key without a serial, or with an empty one, gives `None`, which is the
+/// old behaviour: any single key matches.
+#[must_use]
+pub fn serial_for_reopen<'a>(requested: Option<&'a str>, first: &'a HidDeviceInfo) -> Option<&'a str> {
+    requested.or_else(|| first.serial.as_deref().filter(|s| !s.is_empty()))
+}
+
 /// Wait until the key at `serial` answers as a normal key again, and return its firmware version.
 ///
 /// Opens the key again on every attempt. Use this after a firmware write.
@@ -133,6 +145,34 @@ mod tests {
     use super::*;
 
     const TICK: Duration = Duration::from_millis(1);
+
+    fn info(serial: Option<&str>) -> HidDeviceInfo {
+        HidDeviceInfo {
+            path: String::new(),
+            vendor_id: 0,
+            product_id: 0,
+            serial: serial.map(Into::into),
+            product: None,
+            manufacturer: None,
+        }
+    }
+
+    #[test]
+    fn reopen_uses_the_serial_of_the_first_key() {
+        assert_eq!(serial_for_reopen(None, &info(Some("ABC"))), Some("ABC"));
+    }
+
+    #[test]
+    fn reopen_keeps_an_explicit_serial() {
+        assert_eq!(serial_for_reopen(Some("XYZ"), &info(Some("ABC"))), Some("XYZ"));
+        assert_eq!(serial_for_reopen(Some("XYZ"), &info(None)), Some("XYZ"));
+    }
+
+    #[test]
+    fn reopen_without_a_usable_serial_is_none() {
+        assert_eq!(serial_for_reopen(None, &info(None)), None);
+        assert_eq!(serial_for_reopen(None, &info(Some(""))), None);
+    }
 
     fn v415() -> FirmwareVersion {
         FirmwareVersion::new(4, 1, 5)
