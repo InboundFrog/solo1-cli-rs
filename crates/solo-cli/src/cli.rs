@@ -57,7 +57,7 @@ pub struct Cli {
     #[arg(long, short = 'v', global = true)]
     pub verbose: bool,
 
-    /// Timeout in seconds for device responses (default: 30)
+    /// Timeout in seconds for device responses
     #[arg(long, global = true, default_value = "30")]
     pub timeout: u64,
 
@@ -401,6 +401,15 @@ mod tests {
 
     /// Bytes that give `+`, `/`, `-` and `_` in the base64 forms: 0xfb 0xff 0xbf 0xfe.
     const BYTES: [u8; 4] = [0xfb, 0xff, 0xbf, 0xfe];
+
+    #[test]
+    fn timeout_help_shows_default_once() {
+        use clap::CommandFactory as _;
+        let help = Cli::command().render_help().to_string();
+        let line = help.lines().find(|l| l.contains("--timeout")).unwrap();
+        assert_eq!(line.matches("30").count(), 1, "{line}");
+        assert!(line.contains("[default: 30]"), "{line}");
+    }
 
     #[test]
     fn hex_is_read_as_hex() {
