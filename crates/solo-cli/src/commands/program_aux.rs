@@ -17,7 +17,7 @@ const CTAPHID_ERR_INVALID_CMD: u8 = 0x01;
 /// ignored because the device reboots without replying.
 pub fn cmd_enter_bootloader(hid: &impl HidDevice) -> Result<()> {
     let _ = hid.send(CMD_ENTER_BOOT, &[]);
-    eprintln!("Entering bootloader mode...");
+    crate::errln!("Entering bootloader mode...");
     Ok(())
 }
 
@@ -28,7 +28,7 @@ pub fn cmd_enter_bootloader(hid: &impl HidDevice) -> Result<()> {
 /// intentionally ignored because the device reboots without replying.
 pub fn cmd_leave_bootloader(hid: &impl HidDevice) -> Result<()> {
     let _ = bootloader_cmd(hid, CMD_REBOOT, 0, &[]);
-    eprintln!("Booting to firmware...");
+    crate::errln!("Booting to firmware...");
     Ok(())
 }
 
@@ -64,7 +64,7 @@ pub fn cmd_enter_dfu(hid: &impl HidDevice) -> Result<()> {
         }
         Err(e) => return Err(e.into()),
     }
-    eprintln!("Entering ST DFU mode...");
+    crate::errln!("Entering ST DFU mode...");
     Ok(())
 }
 
@@ -79,9 +79,9 @@ pub fn cmd_enter_dfu(hid: &impl HidDevice) -> Result<()> {
 /// or several without `serial`), or reading the option bytes
 /// or the DFU transfers fail.
 pub fn cmd_leave_dfu(serial: Option<&str>) -> Result<()> {
-    eprintln!("Leaving ST DFU mode...");
+    crate::errln!("Leaving ST DFU mode...");
     DfuDevice::open(serial)?.leave_dfu()?;
-    eprintln!("Please powercycle the device (pull out, plug in again)");
+    crate::errln!("Please powercycle the device (pull out, plug in again)");
     Ok(())
 }
 
@@ -91,7 +91,7 @@ pub fn cmd_leave_dfu(serial: Option<&str>) -> Result<()> {
 /// Returns an error if the reboot command cannot be sent to the device.
 pub fn cmd_reboot(hid: &impl HidDevice) -> Result<()> {
     bootloader_cmd(hid, CMD_REBOOT, 0, &[])?;
-    eprintln!("Rebooting device...");
+    crate::errln!("Rebooting device...");
     Ok(())
 }
 
