@@ -203,7 +203,7 @@ fn prepare_hmac_secret_input(
     dev_pub_key: &p256::PublicKey,
     challenge: &str,
 ) -> Result<(ciborium::value::Value, Zeroizing<[u8; 32]>)> {
-    let platform_scalar = p256::NonZeroScalar::generate_from_rng(&mut rand::rng());
+    let platform_scalar = Zeroizing::new(p256::NonZeroScalar::generate_from_rng(&mut rand::rng()));
     prepare_hmac_secret_input_with_scalar(dev_pub_key, challenge, &platform_scalar)
 }
 

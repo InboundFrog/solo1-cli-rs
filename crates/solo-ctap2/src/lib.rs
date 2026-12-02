@@ -626,7 +626,7 @@ impl ClientPinSession {
     /// Returns [`Error::Crypto`] if the ECDH key agreement fails to produce a valid
     /// platform public key.
     pub fn new(dev_pub_key: &p256::PublicKey) -> Result<Self> {
-        let platform_scalar = p256::NonZeroScalar::generate_from_rng(&mut rand::rng());
+        let platform_scalar = Zeroizing::new(p256::NonZeroScalar::generate_from_rng(&mut rand::rng()));
         let (shared_secret, ephemeral_pub_key) = ecdh_shared_secret(dev_pub_key, &platform_scalar)?;
         Ok(Self {
             shared_secret,
