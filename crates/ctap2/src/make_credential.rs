@@ -1,11 +1,12 @@
-//! CTAP2 makeCredential (0x01): create a resident credential with the hmac-secret extension.
+//! CTAP2 makeCredential (0x01): create a resident credential with the hmac-secret extension,
+//! or send a plain request (no extensions, no `rk`, no key check) and return its packed attestation.
 use ciborium::value::Value;
 use rand::Rng as _;
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
 use crate::authdata::{AuthenticatorData, FLAG_AT};
-use crate::cbor::{cbor_text, find_int_key};
+use crate::cbor::{cbor_text, find_int_key, find_text_key};
 use crate::{
     Error, Result, build_make_credential, cose_key_pem_from_trailing, ctap2_call, maybe_pin_uv_auth,
     parse_cbor_map_response,
@@ -125,6 +126,108 @@ fn read_make_credential(response: &[u8], rp_id: &str, want_key: bool) -> Result<
             )))
         }
     }
+}
+
+/// Packed attestation extracted from a makeCredential response.
+///
+/// `cert_der` is always present. Extraction fails without it. `auth_data`
+/// and `sig` are optional. A response that lacks them is then reported as a
+/// signature-verification failure, not a transport error. A device that gives
+/// a certificate but no matching signature is the counterfeit case that
+/// `key verify` must catch.
+#[derive(Debug)]
+pub struct PackedAttestation {
+    /// DER-encoded leaf attestation certificate (`attStmt.x5c[0]`).
+    pub cert_der: Vec<u8>,
+    /// Raw authenticator data bytes (response key 0x02), if present.
+    pub auth_data: Option<Vec<u8>>,
+    /// DER-encoded ECDSA signature (`attStmt.sig`), if present.
+    pub sig: Option<Vec<u8>>,
+}
+
+/// Send makeCredential for `rp_id` and `user` and return the packed attestation of the response.
+///
+/// The request has no extensions and no options. `pin_uv_auth` is the `pinUvAuthParam`
+/// (see [`maybe_pin_uv_auth`]) over `client_data_hash`, or `None` if no PIN is set.
+///
+/// # Errors
+/// Returns an error if the request fails or if the attestation cannot be extracted from the
+/// response: missing attStmt or x5c certificate, or an `alg` other than -7 (ES256).
+pub fn make_credential_attestation(
+    hid: &impl HidDevice,
+    rp_id: &str,
+    user: &str,
+    client_data_hash: &[u8],
+    pin_uv_auth: Option<Vec<u8>>,
+) -> Result<PackedAttestation> {
+    let request = build_make_credential(rp_id, user, client_data_hash, pin_uv_auth, []);
+    let response = ctap2_call(hid, 0x01, &request)?;
+    extract_attestation(&response)
+}
+
+/// Parse a raw makeCredential CTAP2 response and extract the packed
+/// attestation: certificate (`attStmt.x5c[0]`), authenticator data (key
+/// 0x02), and signature (`attStmt.sig`).
+///
+/// The response must start with a 0x00 status byte followed by a CBOR map.
+/// Key 0x03 of that map is `attStmt`, which must contain an `x5c` array
+/// whose first element is the leaf certificate as a byte string.
+///
+/// In the packed format (`WebAuthn` §8.2), `alg` names the algorithm of the
+/// attestation key. The spec does not fix it to -7. This code accepts only -7
+/// (ES256) and returns an error for any other value or a missing `alg`, because Solo keys only
+/// attest with ES256 and this code cannot verify anything else.
+fn extract_attestation(response: &[u8]) -> Result<PackedAttestation> {
+    let pairs = parse_cbor_map_response(response, "makeCredential")?;
+
+    // 0x02: authData — raw authenticator data bytes signed by the attestation key
+    let auth_data = match find_int_key(&pairs, 0x02) {
+        Some(Value::Bytes(b)) => Some(b.clone()),
+        _ => None,
+    };
+
+    // 0x03: attStmt map — contains "alg", "sig", and "x5c" array of DER certs
+    let Some(Value::Map(att_stmt)) = find_int_key(&pairs, 0x03) else {
+        return Err(Error::MalformedResponse(
+            "makeCredential response missing attStmt (key 0x03)".into(),
+        ));
+    };
+
+    // "alg" must be present and -7 (ES256); reject anything else.
+    if let Some(Value::Integer(i)) = find_text_key(att_stmt, "alg") {
+        let alg: i64 = (*i)
+            .try_into()
+            .map_err(|_| Error::MalformedResponse("attStmt alg out of i64 range".into()))?;
+        if alg != -7 {
+            return Err(Error::MalformedResponse(format!(
+                "unsupported attestation algorithm {alg} (expected -7 / ES256)"
+            )));
+        }
+    } else {
+        return Err(Error::MalformedResponse(
+            "attStmt missing alg (expected -7 / ES256)".into(),
+        ));
+    }
+
+    // "sig" — DER-encoded ECDSA signature over authData || clientDataHash
+    let sig = match find_text_key(att_stmt, "sig") {
+        Some(Value::Bytes(b)) => Some(b.clone()),
+        _ => None,
+    };
+
+    let cert_der = match find_text_key(att_stmt, "x5c") {
+        Some(Value::Array(certs)) if !certs.is_empty() => match certs.first() {
+            Some(Value::Bytes(b)) => b.clone(),
+            _ => return Err(Error::MalformedResponse("x5c[0] is not bytes".into())),
+        },
+        _ => return Err(Error::MalformedResponse("attStmt missing x5c array".into())),
+    };
+
+    Ok(PackedAttestation {
+        cert_der,
+        auth_data,
+        sig,
+    })
 }
 
 #[cfg(test)]
@@ -324,5 +427,123 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, Error::Protocol(_)));
+    }
+
+    /// Build a raw makeCredential response: status 0x00 + CBOR map with
+    /// fmt (0x01), authData (0x02), and attStmt (0x03). Each field is optional.
+    fn attestation_response(
+        auth_data: Option<&[u8]>,
+        alg: Option<i64>,
+        sig: Option<&[u8]>,
+        cert_der: Option<&[u8]>,
+    ) -> Vec<u8> {
+        use crate::cbor::{cbor_bytes, cbor_int, int_map};
+        let mut att_stmt: Vec<(Value, Value)> = Vec::new();
+        if let Some(a) = alg {
+            att_stmt.push((cbor_text("alg"), cbor_int(a)));
+        }
+        if let Some(s) = sig {
+            att_stmt.push((cbor_text("sig"), cbor_bytes(s.to_vec())));
+        }
+        if let Some(c) = cert_der {
+            att_stmt.push((cbor_text("x5c"), Value::Array(vec![cbor_bytes(c.to_vec())])));
+        }
+        let mut entries: Vec<(i64, Value)> = vec![(0x01, cbor_text("packed"))];
+        if let Some(ad) = auth_data {
+            entries.push((0x02, cbor_bytes(ad.to_vec())));
+        }
+        entries.push((0x03, Value::Map(att_stmt)));
+        let mut out = vec![0x00u8];
+        ciborium::ser::into_writer(&int_map(entries), &mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn extract_attestation_full_response() {
+        let resp = attestation_response(Some(b"authdata"), Some(-7), Some(b"sig"), Some(b"cert"));
+        let att = extract_attestation(&resp).unwrap();
+        assert_eq!(att.cert_der, b"cert");
+        assert_eq!(att.auth_data.as_deref(), Some(b"authdata".as_slice()));
+        assert_eq!(att.sig.as_deref(), Some(b"sig".as_slice()));
+    }
+
+    #[test]
+    fn extract_attestation_rejects_wrong_alg() {
+        let resp = attestation_response(Some(b"authdata"), Some(-257), Some(b"sig"), Some(b"cert"));
+        let err = extract_attestation(&resp).unwrap_err();
+        assert!(
+            err.to_string().contains("-257"),
+            "error should name the unsupported algorithm: {err}"
+        );
+    }
+
+    #[test]
+    fn extract_attestation_rejects_missing_alg() {
+        let resp = attestation_response(Some(b"authdata"), None, Some(b"sig"), Some(b"cert"));
+        assert!(extract_attestation(&resp).is_err());
+    }
+
+    #[test]
+    fn extract_attestation_rejects_missing_x5c() {
+        let resp = attestation_response(Some(b"authdata"), Some(-7), Some(b"sig"), None);
+        assert!(extract_attestation(&resp).is_err());
+    }
+
+    #[test]
+    fn extract_attestation_tolerates_missing_sig_and_auth_data() {
+        // Missing sig/authData is reported via signature_valid=false, not an
+        // extraction error, so the certificate fingerprint can still be shown.
+        let resp = attestation_response(None, Some(-7), None, Some(b"cert"));
+        let att = extract_attestation(&resp).unwrap();
+        assert_eq!(att.cert_der, b"cert");
+        assert!(att.auth_data.is_none());
+        assert!(att.sig.is_none());
+    }
+
+    /// The request holds the rp id, the user and the given clientDataHash, and nothing else
+    /// except `pinUvAuthParam` and the protocol when a PIN token is given.
+    #[test]
+    fn test_make_credential_attestation_request_content() {
+        let hash = [0x5Au8; 32];
+        let text_key = |v: &Value, k: &str| match v {
+            Value::Map(m) => m.iter().find(|(key, _)| *key == cbor_text(k)).map(|(_, v)| v.clone()),
+            _ => None,
+        };
+        for (pin_uv_auth, expected_keys) in [
+            (None, vec![1, 2, 3, 4]),
+            (Some(vec![0xAAu8; 16]), vec![1, 2, 3, 4, 8, 9]),
+        ] {
+            let device = MockDevice::new(vec![Ok(attestation_response(
+                Some(b"authdata"),
+                Some(-7),
+                Some(b"sig"),
+                Some(b"cert"),
+            ))]);
+            let att =
+                make_credential_attestation(&device, "solokeys.com", "verify", &hash, pin_uv_auth.clone()).unwrap();
+            assert_eq!(att.cert_der, b"cert");
+
+            // Nothing is sent before makeCredential, so the request is the first one.
+            let requests = device.requests.borrow();
+            assert_eq!(requests.len(), 1);
+            let (cmd, data) = requests.first().unwrap();
+            assert_eq!(*cmd, ctaphid::CTAPHID_CBOR);
+            assert_eq!(data[0], 0x01, "makeCredential command byte");
+            let Value::Map(pairs) = ciborium::de::from_reader::<Value, _>(&data[1..]).unwrap() else {
+                panic!("request is not a map");
+            };
+            let keys: Vec<i128> = pairs.iter().map(|(k, _)| i128::from(k.as_integer().unwrap())).collect();
+            assert_eq!(keys, expected_keys);
+            assert_eq!(find_int_key(&pairs, 0x01), Some(&Value::Bytes(hash.to_vec())));
+            let rp = find_int_key(&pairs, 0x02).unwrap();
+            assert_eq!(text_key(rp, "id"), Some(cbor_text("solokeys.com")));
+            let user = find_int_key(&pairs, 0x03).unwrap();
+            assert_eq!(text_key(user, "id"), Some(Value::Bytes(b"verify".to_vec())));
+            assert_eq!(text_key(user, "name"), Some(cbor_text("verify")));
+            if let Some(auth) = pin_uv_auth {
+                assert_eq!(find_int_key(&pairs, 0x08), Some(&Value::Bytes(auth)));
+                assert_eq!(find_int_key(&pairs, 0x09), Some(&crate::cbor::cbor_int(1)));
+            }
+        }
     }
 }
