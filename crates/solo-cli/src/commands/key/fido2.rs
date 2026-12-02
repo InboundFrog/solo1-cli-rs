@@ -417,6 +417,14 @@ mod tests {
         ]
     }
 
+    /// Like [`cose_pairs_from_pub`], but with alg -25 (ECDH-ES+HKDF-256), as the Solo 1 firmware
+    /// sends for its key agreement key.
+    fn key_agreement_pairs_from_pub(pub_key: &p256::PublicKey) -> Vec<(Value, Value)> {
+        let mut pairs = cose_pairs_from_pub(pub_key);
+        pairs[1].1 = Value::Integer((-25i64).into());
+        pairs
+    }
+
     /// Extract a `Value::Bytes` payload from the CBOR extension map by integer key.
     fn find_bytes_by_int_key(pairs: &[(Value, Value)], key: i64) -> Option<Vec<u8>> {
         pairs.iter().find_map(|(k, v)| {
@@ -448,7 +456,7 @@ mod tests {
 
         // Platform → device: platform computes DH with dev_pub, going through
         // the COSE-key parse the production code performs on device responses.
-        let dev_cose_pairs = cose_pairs_from_pub(&dev_pub);
+        let dev_cose_pairs = key_agreement_pairs_from_pub(&dev_pub);
         let parsed_dev_pub = cose_to_public_key(&dev_cose_pairs).expect("COSE parse failed");
         assert_eq!(parsed_dev_pub, dev_pub, "COSE round-trip must preserve the key");
         let (platform_shared, _cose_key) = ecdh_shared_secret(&parsed_dev_pub, &platform_scalar).unwrap();
@@ -480,7 +488,7 @@ mod tests {
         let expected_x = expected_point.x().unwrap().to_vec();
         let expected_y = expected_point.y().unwrap().to_vec();
 
-        let dev_cose_pairs = cose_pairs_from_pub(&dev_pub);
+        let dev_cose_pairs = key_agreement_pairs_from_pub(&dev_pub);
         let parsed_dev_pub = cose_to_public_key(&dev_cose_pairs).expect("COSE parse failed");
         let (_shared, cose_key) = ecdh_shared_secret(&parsed_dev_pub, &platform_scalar).unwrap();
 
@@ -500,6 +508,13 @@ mod tests {
             }
         });
         assert_eq!(kty_val, Some(Value::Integer(2i64.into())), "kty must be 2 (EC2)");
+
+        // alg = -25 (CTAP 2.1 value for the key agreement key)
+        let alg_val = cose_pairs.iter().find_map(|(k, v)| match k {
+            Value::Integer(i) if i64::try_from(*i) == Ok(3) => Some(v.clone()),
+            _ => None,
+        });
+        assert_eq!(alg_val, Some(Value::Integer((-25i64).into())), "alg must be -25");
 
         // x coordinate
         let got_x = find_bytes_by_int_key(&cose_pairs, -2).expect("COSE key missing x (-2)");
@@ -890,7 +905,7 @@ mod tests {
         ciborium::ser::into_writer(
             &Value::Map(vec![(
                 Value::Integer(1u64.into()),
-                Value::Map(cose_pairs_from_pub(&dev_key)),
+                Value::Map(key_agreement_pairs_from_pub(&dev_key)),
             )]),
             &mut ka,
         )
