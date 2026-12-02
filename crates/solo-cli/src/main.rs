@@ -305,7 +305,7 @@ fn run_key_command(
             sign_file_to_stdio(hid, &credential_id, &host, &filename, json)?;
         }
 
-        KeyCommands::Update { firmware, .. } => {
+        KeyCommands::Update { firmware } => {
             run_key_update(&key, serial, firmware.as_deref(), timeout)?;
         }
 
@@ -338,7 +338,7 @@ fn run_key_command(
 
 fn run_program_command(serial: Option<&str>, cmd: ProgramCommands, timeout: std::time::Duration) -> error::Result<()> {
     match cmd {
-        ProgramCommands::Bootloader { firmware, .. } => {
+        ProgramCommands::Bootloader { firmware } => {
             let hid = solo1::open(serial, timeout)?;
             let reopen = serial_for_reopen(serial, hid.info()).map(str::to_owned);
             program::cmd_program_bootloader(hid, &firmware, reopen.as_deref(), timeout)?;

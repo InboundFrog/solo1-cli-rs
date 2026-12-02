@@ -124,7 +124,7 @@ solo key keyboard <DATA>                   # Program keyboard sequence (max 64 b
 solo key probe <HASH_TYPE> <FILE>          # Calculate hash on device (sha256|sha512|rsa2048|ed25519, file <=6144 bytes)
 solo key sign-file <CREDENTIAL_ID> <FILE> [--host <HOST>]
                                            # Sign file with resident credential (ID is hex or base64); writes FILE.sig and FILE.authdata
-solo key update [--firmware FILE.json] [--bypass-strict-flash-checks]
+solo key update [--firmware FILE.json]
                                            # Update firmware (downloads latest if omitted)
 ```
 
@@ -284,7 +284,7 @@ solo key challenge-response <CREDENTIAL_ID> <CHALLENGE> [--host <HOST>]
 ```sh
 # Flash firmware via Solo bootloader (device must be in bootloader mode).
 # Then waits up to --timeout seconds for the key to restart and prints its firmware version.
-solo program bootloader <firmware.json> [--bypass-strict-flash-checks]
+solo program bootloader <firmware.json>
 
 # Flash firmware via ST DFU
 solo program dfu <firmware.hex> [--bypass-strict-flash-checks]
@@ -368,13 +368,12 @@ output.
 - `mergehex` and `program dfu` refuse firmware data outside the flash, `0x08000000..0x08040000`. The
   error names the first and last address outside it. Nothing is written.
   `--bypass-strict-flash-checks` turns the error into a warning and the command goes on.
-  `program bootloader` and `key update` check the area below instead, and ignore the option.
+  `program bootloader` and `key update` check the area below instead and have no such option.
 - `program bootloader` and `key update` also check, before the first write, that all data lies in the area the
   bootloader accepts for writes: `0x08005000` up to `0x08035FF8` (`0x080367F8` for bootloaders up to 2.5.3). The key
   refuses other data or writes it to another address. An image that starts inside the area and runs past its end
   is refused only after the first write has erased the application, which leaves the key in bootloader mode with
-  no application. This check also refuses every address whose top byte is not `0x08`.
-  `--bypass-strict-flash-checks` does not skip it.
+  no application. This check also refuses every address whose top byte is not `0x08`. No option skips it.
 
 ---
 
