@@ -406,8 +406,11 @@ pub fn ecdh_shared_secret(
 ///
 /// # Errors
 /// Propagates transport errors from the device, and returns an error if the response is
-/// malformed, the `keyAgreement` field is missing or not a CBOR map, or the device public
-/// key is invalid.
+/// malformed, the `keyAgreement` field is missing or not a CBOR map, its `kty` is not 2
+/// (EC2) or its `crv` is not 1 (P-256), or the device public key is invalid. The `alg`
+/// field is not checked: CTAP 2.1 section 6.5.6 gives -25 for this key "although this is
+/// not the algorithm actually used", and the -25 that the Solo 1 firmware source sends has
+/// not been seen on a real key.
 pub fn get_key_agreement(hid: &impl HidDevice) -> Result<p256::PublicKey> {
     let get_ka_cbor = create_key_agreement_cbor();
     let response = ctap2_call(hid, 0x06, &get_ka_cbor)?; // authenticatorClientPIN
@@ -419,6 +422,8 @@ pub fn get_key_agreement(hid: &impl HidDevice) -> Result<p256::PublicKey> {
         return Err(Error::MalformedResponse("keyAgreement is not a CBOR map".into()));
     };
 
+    require_cose_int("Key agreement key", cose_pairs, 1, "kty", 2)?;
+    require_cose_int("Key agreement key", cose_pairs, -1, "crv", 1)?;
     cose_to_public_key(cose_pairs)
 }
 
@@ -1090,6 +1095,35 @@ mod tests {
             let err = cose_key_pem_from_trailing(&bytes).unwrap_err();
             assert!(matches!(err, Error::MalformedResponse(_)), "{err}");
             assert!(err.to_string().contains(want), "{err} lacks {want}");
+        }
+    }
+
+    /// A getKeyAgreement response carrying the given COSE key.
+    fn key_agreement_device(cose: &[u8]) -> solo_ctaphid::mock::MockDevice {
+        let key: Value = ciborium::de::from_reader(cose).unwrap();
+        let mut resp = vec![0x00];
+        ciborium::ser::into_writer(&Value::Map(vec![(Value::Integer(1.into()), key)]), &mut resp).unwrap();
+        solo_ctaphid::mock::MockDevice::new(vec![Ok(resp)])
+    }
+
+    #[test]
+    fn test_get_key_agreement_checks_kty_and_crv_not_alg() {
+        let pub_key = p256::SecretKey::from_slice(&[0x42; 32]).unwrap().public_key();
+        for alg in [Some(-25), Some(-7), None] {
+            let dev = key_agreement_device(&cose_bytes(Some(2), alg, Some(1)));
+            assert_eq!(get_key_agreement(&dev).unwrap(), pub_key, "alg {alg:?}");
+        }
+        let cases = [
+            (cose_bytes(Some(1), Some(-25), Some(1)), "kty (1) = "),
+            (cose_bytes(Some(2), Some(-25), Some(2)), "crv (-1) = "),
+            (cose_bytes(None, Some(-25), Some(1)), "no kty (1)"),
+            (cose_bytes(Some(2), Some(-25), None), "no crv (-1)"),
+        ];
+        for (bytes, want) in cases {
+            let err = get_key_agreement(&key_agreement_device(&bytes)).unwrap_err();
+            assert!(matches!(err, Error::MalformedResponse(_)), "{err}");
+            assert!(err.to_string().contains(want), "{err} lacks {want}");
+            assert!(err.to_string().contains("Key agreement key has "), "{err}");
         }
     }
 
