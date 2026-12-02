@@ -184,11 +184,13 @@ fn test_mergehex_key_cert_must_both_be_provided() {
 
     // key without cert -> error
     let result = merge_hex_text(&[tmp_hex.path()], Some(key_path), None);
-    assert!(result.is_err(), "key without cert should fail");
+    let err = result.unwrap_err().to_string();
+    assert!(err.contains("Need to provide certificate"), "key without cert: {err}");
 
     // cert without key -> error
     let result = merge_hex_text(&[tmp_hex.path()], None, Some(key_path));
-    assert!(result.is_err(), "cert without key should fail");
+    let err = result.unwrap_err().to_string();
+    assert!(err.contains("Need to provide certificate"), "cert without key: {err}");
 }
 
 /// Test that mergehex with no attestation args uses default hacker attestation.
