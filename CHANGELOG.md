@@ -79,6 +79,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `solo key sign-file` no longer stops when writing to stderr fails (for example a closed pipe). Before, it could exit
+  before it wrote the `.sig` and `.authdata` files, and the signature from the key was lost. (#316)
 - CTAP2 status messages were shifted by one code (for example, a wrong PIN was reported as "PIN blocked"). (#96)
 - `solo sign` now signs a single SHA-256 digest and writes a raw 64-byte signature, as the Solo 1 bootloader expects.
   Sign again any firmware file that an earlier version of this tool signed. (#98)
