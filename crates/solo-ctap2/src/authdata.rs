@@ -54,7 +54,7 @@ impl<'a> AuthenticatorData<'a> {
     /// # Errors
     /// Returns an error if the input is shorter than the fixed header, or if
     /// the AT flag is set and the attested credential data is cut short or
-    /// its credential id length is larger than the remaining bytes.
+    /// its credential id length is zero or larger than the remaining bytes.
     pub fn parse(data: &'a [u8]) -> Result<Self> {
         let too_short = || Error::MalformedResponse("authData too short".into());
         let mut rest = data.get(HEADER_LEN..).ok_or_else(too_short)?;
@@ -74,6 +74,9 @@ impl<'a> AuthenticatorData<'a> {
                 .and_then(|b| b.try_into().ok())
                 .ok_or_else(|| Error::MalformedResponse("authData too short to read credentialIdLength".into()))?;
             let id_len = usize::from(u16::from_be_bytes(len_bytes));
+            if id_len == 0 {
+                return Err(Error::MalformedResponse("authData has an empty credential ID".into()));
+            }
             let id_end = id_start.saturating_add(id_len);
             let id = rest.get(id_start..id_end).ok_or_else(|| {
                 Error::MalformedResponse(format!(
@@ -165,6 +168,14 @@ mod tests {
             assert!(AuthenticatorData::parse(&data[..len]).is_err(), "len {len}");
         }
         assert!(AuthenticatorData::parse(&data).is_ok());
+    }
+
+    #[test]
+    fn empty_credential_id_is_an_error() {
+        let mut data = with_credential(&[]);
+        data.extend_from_slice(&[0xA5]);
+        let e = AuthenticatorData::parse(&data).unwrap_err().to_string();
+        assert!(e.contains("empty credential ID"), "{e}");
     }
 
     #[test]
