@@ -365,7 +365,7 @@ pub fn cose_pairs_to_pem(pairs: &[(Value, Value)]) -> Result<String> {
 /// Perform ECDH against `dev_pub_key` with the given platform scalar.
 ///
 /// Returns the PIN/UV Auth Protocol One shared secret (SHA-256 of the ECDH
-/// x-coordinate) together with the platform public key wrapped as a `COSE_Key`
+/// x-coordinate, wiped on drop) together with the platform public key wrapped as a `COSE_Key`
 /// CBOR map suitable for the `keyAgreement` request field.
 ///
 /// Production callers must use a freshly generated random scalar (see
@@ -378,9 +378,13 @@ pub fn cose_pairs_to_pem(pairs: &[(Value, Value)]) -> Result<String> {
 pub fn ecdh_shared_secret(
     dev_pub_key: &p256::PublicKey,
     platform_scalar: &p256::NonZeroScalar,
-) -> Result<([u8; 32], Value)> {
+) -> Result<(Zeroizing<[u8; 32]>, Value)> {
     let shared_point = p256::ecdh::diffie_hellman(platform_scalar, dev_pub_key.as_affine());
-    let shared_secret: [u8; 32] = Sha256::digest(shared_point.raw_secret_bytes()).into();
+    // Write the digest straight into the wiped buffer, so there is no temporary digest copy.
+    let mut shared_secret = Zeroizing::new([0u8; 32]);
+    let mut hasher = Sha256::new();
+    hasher.update(shared_point.raw_secret_bytes());
+    hasher.finalize_into((&mut *shared_secret).into());
 
     let platform_pub = p256::PublicKey::from_secret_scalar(platform_scalar);
     let platform_point = EncodedPoint::from(&platform_pub);
@@ -623,7 +627,7 @@ impl ClientPinSession {
         let platform_scalar = p256::NonZeroScalar::generate_from_rng(&mut rand::rng());
         let (shared_secret, ephemeral_pub_key) = ecdh_shared_secret(dev_pub_key, &platform_scalar)?;
         Ok(Self {
-            shared_secret: Zeroizing::new(shared_secret),
+            shared_secret,
             ephemeral_pub_key,
         })
     }
