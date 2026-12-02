@@ -164,8 +164,8 @@ fn run_update<B: HidDevice, E: std::fmt::Display + Into<SoloError>>(
     drop(bl_hid);
     crate::errln!("Waiting for the key to restart...");
     let version = wait()?;
-    outln!("The key restarted with firmware {version}.");
     check_restart_version(release_tag, &version)?;
+    outln!("The key restarted with firmware {version}.");
     outln!("Firmware update complete!");
     Ok(())
 }
