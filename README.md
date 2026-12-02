@@ -124,7 +124,8 @@ solo key keyboard <DATA>                   # Program keyboard sequence (max 64 b
 solo key probe <HASH_TYPE> <FILE>          # Calculate hash on device (sha256|sha512|rsa2048|ed25519, file <=6144 bytes)
 solo key sign-file <CREDENTIAL_ID> <FILE> [--host <HOST>]
                                            # Sign file with resident credential (ID is hex or base64); writes FILE.sig and FILE.authdata
-solo key update [--firmware FILE.json]     # Update firmware (downloads latest if omitted)
+solo key update [--firmware FILE.json] [--bypass-strict-flash-checks]
+                                           # Update firmware (downloads latest if omitted)
 ```
 
 #### PIN and Unicode form (NFC)
@@ -283,10 +284,10 @@ solo key challenge-response <CREDENTIAL_ID> <CHALLENGE> [--host <HOST>]
 ```sh
 # Flash firmware via Solo bootloader (device must be in bootloader mode).
 # Then waits up to --timeout seconds for the key to restart and prints its firmware version.
-solo program bootloader <firmware.json>
+solo program bootloader <firmware.json> [--bypass-strict-flash-checks]
 
 # Flash firmware via ST DFU
-solo program dfu <firmware.hex>
+solo program dfu <firmware.hex> [--bypass-strict-flash-checks]
 
 # Auxiliary bootloader commands
 solo program aux enter-bootloader
@@ -315,7 +316,7 @@ solo genkey [-o OUTPUT] [--json]
 solo sign <KEY.pem> <firmware.hex>
 
 # Merge Intel HEX files
-solo mergehex -o OUTPUT [--attestation-key FILE] [--attestation-cert FILE] INPUT...
+solo mergehex -o OUTPUT [--attestation-key FILE] [--attestation-cert FILE] [--bypass-strict-flash-checks] INPUT...
 
 # Monitor serial output
 solo monitor <PORT>
@@ -364,6 +365,9 @@ output.
 - The bootloader enforces **anti-rollback protection**. You cannot install a firmware version
   older than the one on the key.
 - If you run `key update` without `--firmware`, it downloads the latest release.
+- `mergehex`, `program bootloader`, `program dfu` and `key update` refuse firmware data outside the
+  flash, `0x08000000..0x08040000`. The error names the first and last address outside it. Nothing is
+  written. `--bypass-strict-flash-checks` turns the error into a warning and the command goes on.
 
 ---
 
