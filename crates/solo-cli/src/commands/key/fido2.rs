@@ -36,9 +36,9 @@ use zeroize::Zeroizing;
 /// Returns an error if acquiring a PIN token fails, if the makeCredential
 /// request fails, or if the response is malformed (missing authData, the
 /// attested-credential-data flag is unset, the authData is too short to
-/// contain the credential ID, or its rpIdHash is not that of `host`). With `json` or `public_key_out`, it also fails
-/// if the credential public key is missing or invalid. It fails if the public
-/// key file cannot be written.
+/// contain the credential ID, or its rpIdHash is not that of `host`). With
+/// `json` or `public_key_out`, it also fails if the credential public key is
+/// missing or invalid. It fails if the public key file cannot be written.
 pub fn cmd_make_credential(
     hid: &impl HidDevice,
     host: &str,
@@ -263,7 +263,8 @@ fn prepare_hmac_secret_input_with_scalar(
 /// # Errors
 /// Returns an error if key agreement or the getAssertion request fails, if the response is
 /// malformed (missing or short authData, an rpIdHash that is not that of `host`, the
-/// extensions-data flag is unset, or the hmac-secret output is missing or too short), or if decrypting the hmac-secret output fails.
+/// extensions-data flag is unset, or the hmac-secret output is missing or too short), or if
+/// decrypting the hmac-secret output fails.
 pub fn cmd_challenge_response(
     hid: &impl HidDevice,
     credential_id: &[u8],
