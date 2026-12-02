@@ -483,7 +483,7 @@ mod tests {
     /// totalCredentials = 2 then sends `GetNextCredential` (subCommand 5, no auth).
     #[test]
     fn enumerate_credentials_request_bytes() {
-        let token = [7u8; 32];
+        let token: [u8; 32] = rand::random();
         let hash = [0x66u8; 32];
         let cred = |id: u8, total: Option<u64>| {
             let mut e = vec![(0x06, user(Some("alice"))), (0x07, descriptor(Value::Bytes(vec![id])))];
