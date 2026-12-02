@@ -169,7 +169,7 @@ pub enum Commands {
 #[derive(Args, Debug)]
 pub struct KeyArgs {
     /// Serial number of device to use
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub serial: Option<String>,
 
     /// Output results as JSON (for scripting)
@@ -519,5 +519,16 @@ mod tests {
         assert_eq!(serial(&["solo", "program", "--serial", "x", "dfu", "f.hex"]), want);
         assert_eq!(serial(&["solo", "program", "dfu", "--serial", "x", "f.hex"]), want);
         assert_eq!(serial(&["solo", "program", "aux", "leave-dfu", "--serial", "x"]), want);
+    }
+
+    #[test]
+    fn key_serial_after_subcommand() {
+        let serial = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
+            Commands::Key(k) => k.serial,
+            other => panic!("{other:?}"),
+        };
+        let want = Some("x".to_owned());
+        assert_eq!(serial(&["solo", "key", "--serial", "x", "version"]), want);
+        assert_eq!(serial(&["solo", "key", "version", "--serial", "x"]), want);
     }
 }
