@@ -14,7 +14,7 @@ pub use error::{Error, Result};
 use std::fmt;
 use std::time::Duration;
 
-use solo_ctaphid::{DeviceFilter, HidDevice, HidDeviceInfo, HidTransport, list_devices};
+use ctaphid::{DeviceFilter, HidDevice, HidDeviceInfo, HidTransport, list_devices};
 
 use protocol::{CMD_LOCKED, CMD_RNG, CMD_UUID, CMD_VERSION, SOLO2_PID, SOLO2_VID};
 
@@ -138,7 +138,7 @@ pub fn random_bytes(hid: &impl HidDevice) -> Result<Vec<u8>> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-    use solo_ctaphid::mock::MockDevice;
+    use ctaphid::mock::MockDevice;
 
     #[test]
     fn test_version_unpacks_fields() {

@@ -3,7 +3,7 @@
 //! The functions return data and print nothing. The PIN token comes from the caller. All
 //! requests use PIN protocol 1.
 use ciborium::value::Value;
-use solo_ctaphid::HidDevice;
+use ctaphid::HidDevice;
 
 use crate::cbor::{cbor_bytes, cbor_int, find_int_key, find_text_key, find_text_str, find_uint, int_map};
 use crate::{Error, Result, check_ctap_status, ctap2_call, parse_cbor_map_response_allow_empty, pin_uv_auth};
@@ -253,8 +253,8 @@ mod tests {
         clippy::cast_possible_truncation
     )]
     use super::*;
-    use solo_ctaphid::CTAPHID_CBOR;
-    use solo_ctaphid::mock::MockDevice;
+    use ctaphid::CTAPHID_CBOR;
+    use ctaphid::mock::MockDevice;
 
     /// Build a credMgmt answer: status byte 0x00 and a CBOR map with int keys.
     fn answer(entries: Vec<(i64, Value)>) -> Vec<u8> {

@@ -2,7 +2,7 @@ use crate::commands::key::common;
 use crate::error::{Result, SoloError};
 use ctap2::credential_management::{RpCredential, delete_credential, enumerate_credentials_for_rp, enumerate_rps};
 use ctap2::{get_device_info, get_info_client_pin_set};
-use solo_ctaphid::HidDevice;
+use ctaphid::HidDevice;
 
 /// Show device and credential-slot info using CTAP2 authenticatorGetInfo (0x04).
 ///
@@ -274,7 +274,7 @@ mod tests {
     use super::{RpCredential, enumerate_credentials_for_rp, list_credentials};
     use base64::Engine as _;
     use ciborium::value::Value;
-    use solo_ctaphid::mock::MockDevice;
+    use ctaphid::mock::MockDevice;
 
     /// Build a credMgmt answer: status byte 0x00 and a CBOR map with int keys.
     fn answer(entries: Vec<(i64, Value)>) -> Vec<u8> {
@@ -395,7 +395,7 @@ mod tests {
 
     #[test]
     fn credential_info_text() {
-        let device = solo_ctaphid::mock::MockDevice::new(vec![Ok(get_info_response())]);
+        let device = ctaphid::mock::MockDevice::new(vec![Ok(get_info_response())]);
         let mut out = Vec::new();
         super::cmd_credential_info(&device, false, &mut out).unwrap();
         let expected = format!(
@@ -414,7 +414,7 @@ mod tests {
 
     #[test]
     fn credential_info_json() {
-        let device = solo_ctaphid::mock::MockDevice::new(vec![Ok(get_info_response())]);
+        let device = ctaphid::mock::MockDevice::new(vec![Ok(get_info_response())]);
         let mut out = Vec::new();
         super::cmd_credential_info(&device, true, &mut out).unwrap();
         let v: serde_json::Value = serde_json::from_slice(&out).unwrap();

@@ -2,7 +2,7 @@
 
 use crate::error::{Error, Result};
 use crate::protocol::{CMD_BOOT, CMD_DONE, CMD_WRITE, SOLO_TAG};
-use solo_ctaphid::HidDevice;
+use ctaphid::HidDevice;
 
 /// Build a bootloader command packet.
 ///
@@ -144,7 +144,7 @@ mod tests {
         clippy::cast_possible_truncation
     )]
     use super::*;
-    use solo_ctaphid::mock::MockDevice;
+    use ctaphid::mock::MockDevice;
 
     #[test]
     fn test_bootloader_packet() {
@@ -243,7 +243,7 @@ mod tests {
     fn test_bootloader_cmd_timeout() {
         let device = MockDevice::new(vec![]);
         let err = bootloader_cmd(&device, 0x44, 0, &[]).unwrap_err();
-        assert!(matches!(err, Error::Transport(solo_ctaphid::Error::Timeout)));
+        assert!(matches!(err, Error::Transport(ctaphid::Error::Timeout)));
     }
 
     /// Records the `(address, length)` of each `CMD_WRITE` packet it receives.
@@ -251,19 +251,19 @@ mod tests {
         writes: std::cell::RefCell<Vec<(u32, usize)>>,
     }
 
-    impl solo_ctaphid::HidDevice for RecordingDevice {
-        fn recv_timeout(&self, _cmd: u8, _timeout: std::time::Duration) -> solo_ctaphid::Result<Vec<u8>> {
-            Err(solo_ctaphid::Error::Timeout)
+    impl ctaphid::HidDevice for RecordingDevice {
+        fn recv_timeout(&self, _cmd: u8, _timeout: std::time::Duration) -> ctaphid::Result<Vec<u8>> {
+            Err(ctaphid::Error::Timeout)
         }
 
-        fn send_recv(&self, _cmd: u8, data: &[u8]) -> solo_ctaphid::Result<Vec<u8>> {
+        fn send_recv(&self, _cmd: u8, data: &[u8]) -> ctaphid::Result<Vec<u8>> {
             let addr = u32::from_le_bytes([data[1], data[2], data[3], 0]) | 0x0800_0000;
             let len = usize::from(u16::from_be_bytes([data[8], data[9]]));
             self.writes.borrow_mut().push((addr, len));
             Ok(vec![0x00])
         }
 
-        fn send(&self, _cmd: u8, _data: &[u8]) -> solo_ctaphid::Result<()> {
+        fn send(&self, _cmd: u8, _data: &[u8]) -> ctaphid::Result<()> {
             Ok(())
         }
     }

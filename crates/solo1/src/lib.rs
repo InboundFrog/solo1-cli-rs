@@ -15,7 +15,7 @@ pub use error::{Error, Result, io_with_path};
 
 use std::time::Duration;
 
-use solo_ctaphid::{DeviceFilter, HidDeviceInfo, HidTransport, list_devices};
+use ctaphid::{DeviceFilter, HidDeviceInfo, HidTransport, list_devices};
 
 /// Matches a Solo 1 running firmware or the Solo bootloader.
 pub const DEVICE_FILTER: DeviceFilter = DeviceFilter::UsbId {

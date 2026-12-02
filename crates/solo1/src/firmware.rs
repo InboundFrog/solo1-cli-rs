@@ -12,7 +12,7 @@ use crate::bootloader::bootloader_cmd;
 use crate::crypto::{websafe_b64_decode, websafe_b64_encode};
 use crate::error::{Error, Result, io_with_path};
 use crate::protocol::CMD_VERSION;
-use solo_ctaphid::HidDevice;
+use ctaphid::HidDevice;
 
 /// The firmware JSON format used by the Solo 1 bootloader.
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -1477,7 +1477,7 @@ mod tests {
 
     #[test]
     fn test_read_bootloader_version_three_bytes() {
-        use solo_ctaphid::mock::MockDevice;
+        use ctaphid::mock::MockDevice;
         // Bootloader responses start with a 0x00 status byte.
         let device = MockDevice::new(vec![Ok(vec![0x00, 2, 5, 3])]);
         assert_eq!(read_bootloader_version(&device), Some(FirmwareVersion::new(2, 5, 3)));
@@ -1485,14 +1485,14 @@ mod tests {
 
     #[test]
     fn test_read_bootloader_version_one_byte() {
-        use solo_ctaphid::mock::MockDevice;
+        use ctaphid::mock::MockDevice;
         let device = MockDevice::new(vec![Ok(vec![0x00, 7])]);
         assert_eq!(read_bootloader_version(&device), Some(FirmwareVersion::new(0, 0, 7)));
     }
 
     #[test]
     fn test_read_bootloader_version_empty_or_error_is_none() {
-        use solo_ctaphid::mock::MockDevice;
+        use ctaphid::mock::MockDevice;
         let device = MockDevice::new(vec![Ok(vec![0x00])]);
         assert_eq!(read_bootloader_version(&device), None);
         let device = MockDevice::new(vec![Ok(vec![0x01])]);

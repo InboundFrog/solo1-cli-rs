@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use super::common::with_host_hint;
 use crate::error::{Result, SoloError};
 use crate::output::{ProbeOutput, SignFileOutput, write_json};
-use solo_ctaphid::HidDevice;
+use ctaphid::HidDevice;
 use solo1::io_with_path;
 use solo1::protocol::CMD_PROBE;
 
@@ -420,7 +420,7 @@ mod tests {
         assert!(e.to_string().starts_with(&format!("{}: ", missing.display())), "{e}");
 
         // The input read of `sign-file`.
-        let device = solo_ctaphid::mock::MockDevice::new(vec![]);
+        let device = ctaphid::mock::MockDevice::new(vec![]);
         let r = cmd_sign_file(
             &device,
             &[1],
@@ -668,7 +668,7 @@ mod tests {
 
     /// Run `cmd_sign_file` against a mock key. Returns what went to stdout and to stderr.
     fn run_sign_file(json: bool, path: &Path) -> (String, String) {
-        use solo_ctaphid::mock::MockDevice;
+        use ctaphid::mock::MockDevice;
         let device = MockDevice::new(vec![Ok(ga_response(
             Some(&auth_data_for(SIGN_FILE_RP_ID)),
             Some(&[0xAA, 0xBB]),
@@ -681,7 +681,7 @@ mod tests {
     /// A failed stderr write does not stop `cmd_sign_file`, before or after the button press.
     #[test]
     fn test_sign_file_ignores_stderr_failure() {
-        use solo_ctaphid::mock::MockDevice;
+        use ctaphid::mock::MockDevice;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file.bin");
         std::fs::write(&path, b"test data\n").unwrap();
@@ -707,7 +707,7 @@ mod tests {
 
     #[test]
     fn test_sign_file_no_credentials_hints_at_host() {
-        use solo_ctaphid::mock::MockDevice;
+        use ctaphid::mock::MockDevice;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file.bin");
         std::fs::write(&path, b"test data\n").unwrap();
@@ -734,16 +734,16 @@ mod tests {
     struct Recorder(std::cell::RefCell<Vec<u8>>, Vec<u8>);
 
     impl HidDevice for Recorder {
-        fn recv_timeout(&self, _cmd: u8, _timeout: std::time::Duration) -> solo_ctaphid::Result<Vec<u8>> {
-            Err(solo_ctaphid::Error::Timeout)
+        fn recv_timeout(&self, _cmd: u8, _timeout: std::time::Duration) -> ctaphid::Result<Vec<u8>> {
+            Err(ctaphid::Error::Timeout)
         }
 
-        fn send_recv(&self, _cmd: u8, data: &[u8]) -> solo_ctaphid::Result<Vec<u8>> {
+        fn send_recv(&self, _cmd: u8, data: &[u8]) -> ctaphid::Result<Vec<u8>> {
             *self.0.borrow_mut() = data.to_vec();
             Ok(self.1.clone())
         }
 
-        fn send(&self, _cmd: u8, _data: &[u8]) -> solo_ctaphid::Result<()> {
+        fn send(&self, _cmd: u8, _data: &[u8]) -> ctaphid::Result<()> {
             Ok(())
         }
     }
@@ -817,7 +817,7 @@ mod tests {
 
     #[test]
     fn test_probe_json_stdout_is_one_object() {
-        use solo_ctaphid::mock::MockDevice;
+        use ctaphid::mock::MockDevice;
         let mut response = vec![0xAA; 64];
         response.extend_from_slice(b"hi");
         let device = MockDevice::new(vec![Ok(response.clone())]);
@@ -846,7 +846,7 @@ mod tests {
 
     #[test]
     fn test_probe_text_output_is_unchanged() {
-        use solo_ctaphid::mock::MockDevice;
+        use ctaphid::mock::MockDevice;
         let mut response = vec![0xAA; 64];
         response.extend_from_slice(b"hi");
         let device = MockDevice::new(vec![Ok(response.clone())]);

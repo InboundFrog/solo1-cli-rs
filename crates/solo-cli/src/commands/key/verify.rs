@@ -1,8 +1,8 @@
 use crate::error::{Result, SoloError};
 use ctap2::cbor::{find_int_key, find_text_key};
 use ctap2::parse_cbor_map_response;
+use ctaphid::HidDevice;
 use sha2::{Digest, Sha256};
-use solo_ctaphid::HidDevice;
 
 /// Attestation data extracted from a makeCredential response.
 ///
@@ -258,7 +258,7 @@ mod tests {
     use super::*;
     use ciborium::value::Value;
     use ctap2::cbor::{cbor_bytes, cbor_int, cbor_text, int_map};
-    use solo_ctaphid::mock::MockDevice;
+    use ctaphid::mock::MockDevice;
 
     /// Build a raw makeCredential response: status 0x00 + CBOR map with
     /// fmt (0x01), authData (0x02), and attStmt (0x03).

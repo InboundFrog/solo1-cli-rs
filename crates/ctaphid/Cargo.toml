@@ -1,5 +1,5 @@
 [package]
-name = "solo-ctaphid"
+name = "ctaphid"
 version = "0.1.0"
 description = "CTAPHID framing and USB HID transport for FIDO authenticators"
 edition.workspace = true

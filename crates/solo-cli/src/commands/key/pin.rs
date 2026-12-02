@@ -12,7 +12,7 @@
 
 use super::tty::prompt_secret;
 use crate::error::{Result, SoloError};
-use solo_ctaphid::HidDevice;
+use ctaphid::HidDevice;
 
 /// Change the existing PIN (prompts for old and new PIN).
 ///
