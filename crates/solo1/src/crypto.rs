@@ -177,15 +177,17 @@ pub fn check_attestation_fingerprint(cert_der: &[u8]) -> AttestationResult {
 /// `firmware.rs`.
 ///
 /// A test computes it from that certificate. It is the same value as
-/// `SOLO_TAP_SPKI_FINGERPRINT`. The older Solo <= v3.0.0 certificate
+/// the Solo Tap and Somu values. The older Solo <= v3.0.0 certificate
 /// (`SOLO_V3_ATTESTATION_CERT`) has the same key, so it has the same value.
 pub const SOLO_SPKI_FINGERPRINT: &str = "6b50560fef4c768b6e9a7a7749415a7c01d39842be3e4f7b8e859ba2a4be7049";
 
-/// Solo Tap.
+/// Solo Tap: SPKI fingerprint.
 ///
-/// Not checked: no Solo Tap certificate is in the repository, so this value
-/// cannot be recomputed from a Tap certificate. It is the same value as
-/// `SOLO_SPKI_FINGERPRINT`.
+/// Solo Tap and Somu certificates are made at run time from the Solo 1
+/// certificate (`SOLO_ATTESTATION_CERT`) by changing a few bytes, and the key is
+/// not changed. A test builds the Solo Tap certificate this way, checks its
+/// full-DER fingerprint against `SOLO_TAP_FINGERPRINT`, and computes this value
+/// from it. It is the same value as `SOLO_SPKI_FINGERPRINT`.
 pub const SOLO_TAP_SPKI_FINGERPRINT: &str = "6b50560fef4c768b6e9a7a7749415a7c01d39842be3e4f7b8e859ba2a4be7049";
 
 /// Solo Hacker: SPKI fingerprint of the default certificate
@@ -194,6 +196,13 @@ pub const SOLO_TAP_SPKI_FINGERPRINT: &str = "6b50560fef4c768b6e9a7a7749415a7c01d
 /// A test computes it from that certificate. A hacker build with its own `--attestation-cert` has a
 /// different value.
 pub const SOLO_HACKER_SPKI_FINGERPRINT: &str = "ac2fb933d680b1f427be5f197856c0ef827b8987d3b5d9546d8030ad8b8e8ac5";
+
+/// Solo Mu (Somu): SPKI fingerprint.
+///
+/// A test builds the Somu certificate from `SOLO_ATTESTATION_CERT` (see
+/// `SOLO_TAP_SPKI_FINGERPRINT`) and computes this value from it. It is the same
+/// value as `SOLO_SPKI_FINGERPRINT`.
+pub const SOMU_SPKI_FINGERPRINT: &str = "6b50560fef4c768b6e9a7a7749415a7c01d39842be3e4f7b8e859ba2a4be7049";
 
 /// Emulation/simulation: SPKI fingerprint of the certificate
 /// `EMULATION_ATTESTATION_CERT` in `firmware.rs`.
@@ -641,8 +650,6 @@ mod tests {
             extract_spki_fingerprint(SOLO_ATTESTATION_CERT).expect("spki extract failed"),
             SOLO_SPKI_FINGERPRINT
         );
-        // The Solo Tap value in this file is the same.
-        assert_eq!(SOLO_TAP_SPKI_FINGERPRINT, SOLO_SPKI_FINGERPRINT);
     }
 
     #[test]
@@ -665,6 +672,69 @@ mod tests {
         assert_eq!(
             extract_spki_fingerprint(EMULATION_ATTESTATION_CERT).expect("spki extract failed"),
             SOLO_EMULATION_SPKI_FINGERPRINT
+        );
+    }
+
+    // The firmware makes the Solo Tap and Somu certificates from the Solo 1 one. The
+    // function `device_attestation_read_cert_der` in solokeys/solo1,
+    // `targets/stm32l432/src/attestation.c` at tag 4.1.5 (lines 114-131), does this when the
+    // signature bytes at 0x2c6 match the Solo 1 certificate:
+    //   byte 0x2a2 (the first AAGUID byte): 0x89 for Tap, 0x98 for Somu,
+    //   20 bytes at 0xac (the end of notBefore and nearly all of notAfter), different for each,
+    //   66 bytes at 0x2c5 (the signature), different for each.
+    // Tap takes priority: the firmware checks `device_is_nfc()` before `tsc_sensor_exists()`.
+    // The public key is not touched.
+    const TAP_ID: [u8; 20] = [
+        0x34, 0x33, 0x38, 0x5a, 0x18, 0x0f, 0x32, 0x30, 0x36, 0x39, 0x31, 0x31, 0x31, 0x38, 0x31, 0x39, 0x32, 0x34,
+        0x33, 0x38,
+    ];
+    const TAP_SIG: [u8; 66] = [
+        0x6d, 0x7b, 0x41, 0x2b, 0xff, 0x57, 0xf0, 0x03, 0xbd, 0x5b, 0x39, 0x4a, 0xf7, 0xa9, 0x2d, 0x6d, 0xcb, 0x9e,
+        0x2d, 0x88, 0xbf, 0xb3, 0x93, 0xc5, 0x66, 0x3b, 0xd1, 0xbc, 0x34, 0xfa, 0x5c, 0x4c, 0x02, 0x20, 0x59, 0x01,
+        0x49, 0x39, 0x1b, 0xb7, 0xa9, 0x1c, 0xed, 0x49, 0x78, 0x4f, 0x92, 0xa9, 0x61, 0x14, 0xa5, 0x6e, 0x96, 0x3f,
+        0x29, 0x02, 0x93, 0xe0, 0x5d, 0xe2, 0x75, 0xd0, 0x60, 0xd9, 0x74, 0xc2,
+    ];
+    const SOMU_ID: [u8; 20] = [
+        0x35, 0x30, 0x32, 0x5a, 0x18, 0x0f, 0x32, 0x30, 0x36, 0x39, 0x31, 0x31, 0x31, 0x38, 0x31, 0x39, 0x32, 0x35,
+        0x30, 0x32,
+    ];
+    const SOMU_SIG: [u8; 66] = [
+        0x4d, 0x08, 0xc8, 0x9d, 0xc4, 0x50, 0x49, 0x70, 0x48, 0x4d, 0xd0, 0x12, 0xd9, 0x7c, 0x62, 0x5e, 0x6b, 0xd3,
+        0x84, 0xd5, 0x36, 0x42, 0xfe, 0x86, 0x8e, 0x7a, 0x23, 0x59, 0xa0, 0x20, 0xf0, 0xc5, 0x02, 0x20, 0x5f, 0x70,
+        0x93, 0x61, 0x5a, 0xe4, 0x20, 0xcf, 0xb9, 0x8a, 0xf5, 0xdd, 0x87, 0xd0, 0x48, 0x6d, 0x7d, 0x59, 0xef, 0x9e,
+        0x0e, 0x11, 0xa3, 0x8e, 0xf7, 0xe3, 0xe2, 0xf5, 0x35, 0x37, 0x99, 0x1a,
+    ];
+
+    fn firmware_patched_solo_cert(aaguid_byte: u8, id: &[u8; 20], sig: &[u8; 66]) -> Vec<u8> {
+        use crate::firmware::SOLO_ATTESTATION_CERT;
+        let mut der = SOLO_ATTESTATION_CERT.to_vec();
+        assert_eq!(
+            der[0x2c6..0x2c6 + 10],
+            [0xea, 0x09, 0x15, 0x6c, 0x86, 0x48, 0x57, 0x2a, 0xa8, 0x8d]
+        );
+        der[0x2a2] = aaguid_byte;
+        der[0xac..0xac + 20].copy_from_slice(id);
+        der[0x2c5..0x2c5 + 66].copy_from_slice(sig);
+        der
+    }
+
+    #[test]
+    fn tap_spki_fingerprint_matches_patched_solo_cert() {
+        let der = firmware_patched_solo_cert(0x89, &TAP_ID, &TAP_SIG);
+        assert_eq!(sha256_hex(&der), SOLO_TAP_FINGERPRINT);
+        assert_eq!(
+            extract_spki_fingerprint(&der).expect("spki extract failed"),
+            SOLO_TAP_SPKI_FINGERPRINT
+        );
+    }
+
+    #[test]
+    fn somu_spki_fingerprint_matches_patched_solo_cert() {
+        let der = firmware_patched_solo_cert(0x98, &SOMU_ID, &SOMU_SIG);
+        assert_eq!(sha256_hex(&der), SOMU_FINGERPRINT);
+        assert_eq!(
+            extract_spki_fingerprint(&der).expect("spki extract failed"),
+            SOMU_SPKI_FINGERPRINT
         );
     }
 

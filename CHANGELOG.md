@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `solo key credential create --public-key-out`. It checks the signature, that the authenticator data is for the rpId
   that `sign-file` uses, and that the user-present flag is set. If a check fails, it says which one and exits with an
   error. (#142)
+- Added the Solo 1, Solo <= v3.0.0 and emulation attestation certificates from the solokeys/solo1 source, and
+  SPKI fingerprints for these and for Solo Mu. A test now also checks the existing Solo Tap value. Tests check
+  them against the known full-DER fingerprints. The README table lists the values. (#172)
 
 ### Changed
 

@@ -400,8 +400,8 @@ attestation certificate with known fingerprints. It computes two kinds of finger
 - **Full-DER fingerprint** — SHA-256 of the complete certificate DER bytes. It changes
   when the certificate is reissued.
 - **SPKI fingerprint** — SHA-256 of the `SubjectPublicKeyInfo` structure only. It stays
-  the same when the certificate is renewed, if the key is the same. It is meant for
-  certificate pinning in the future.
+  the same when the certificate is renewed, if the key is the same. It shows which
+  attestation key the device has, not which model it is.
 
 ### Known SPKI fingerprints
 
@@ -409,7 +409,7 @@ attestation certificate with known fingerprints. It computes two kinds of finger
 |----------------------|---------------------------------------------------------------------------------|
 | Solo Tap             | `6b50560fef4c768b6e9a7a7749415a7c01d39842be3e4f7b8e859ba2a4be7049`              |
 | Solo 1               | `6b50560fef4c768b6e9a7a7749415a7c01d39842be3e4f7b8e859ba2a4be7049`              |
-| Solo Mu              | not yet collected                                                               |
+| Solo Mu              | `6b50560fef4c768b6e9a7a7749415a7c01d39842be3e4f7b8e859ba2a4be7049`              |
 | Solo ≤v3.0.0         | `6b50560fef4c768b6e9a7a7749415a7c01d39842be3e4f7b8e859ba2a4be7049`              |
 | Solo Hacker          | `ac2fb933d680b1f427be5f197856c0ef827b8987d3b5d9546d8030ad8b8e8ac5`              |
 | Emulation/simulation | `fb1031253281d4838235bc33599913ccb2bb6afb5b280bf947c804fdc5e2786d`              |
@@ -417,20 +417,22 @@ attestation certificate with known fingerprints. It computes two kinds of finger
 The Solo Hacker value is for the default certificate in the source. A hacker build
 with its own `--attestation-cert` has a different value.
 
-The Solo 1 value is from the certificate in the solokeys/solo1 firmware source
-(`targets/stm32l432/src/attestation.c`, tag 4.1.5). The Solo Tap value is the same
-string. The Solo ≤v3.0.0 value is from the same file at tag 3.0.0 and is also the same
-string: that certificate was reissued with the same key. The Tap certificate itself has not been found in public data, so the Tap value
-is not checked here.
+Solo 1, Solo ≤v3.0.0, Solo Tap and Solo Mu all have the same value. They use one
+SoloKeys production attestation key. So this value shows "a SoloKeys production key",
+not the model. Only the full-DER fingerprint tells these models apart.
+
+The values come from public source. The Solo ≤v3.0.0 certificate is
+`attestation_solo_cert_der` in `targets/stm32l432/src/attestation.c` in solokeys/solo1
+at tag 3.0.0. The Solo 1 certificate in the same file at tag 4.1.5 is a later reissue
+with the same key. The firmware makes the Solo Tap and Solo Mu certificates from the
+Solo 1 certificate when it runs (`device_attestation_read_cert_der` in the same file).
+A test applies the same change, checks the full-DER fingerprints, and computes the SPKI
+values from the results.
 
 The Emulation/simulation value is from `fido2/device.c` in solokeys/solo1 at tag 4.1.5.
 The PC build of the firmware uses that certificate.
 
-To get a missing value, run `solo key verify --json` with a real key. Read the
-`spki_fingerprint` field in the output. If you have one of these devices, please send
-us the value by opening an issue at
-<https://github.com/InboundFrog/solo1-cli-rs/issues>.
-
 Verification works without the SPKI fingerprints. Today the tool identifies devices by
-the full-DER fingerprints. The SPKI values are kept for a future pinning mode. That mode
-will accept a renewed certificate without a tool update.
+the full-DER fingerprints. The SPKI values are kept for a possible future pinning mode.
+That mode could accept a renewed certificate without a tool update, but it could only
+say "a SoloKeys production key", because the four consumer models share one value.
