@@ -501,4 +501,62 @@ mod tests {
         let device = MockDevice::new(vec![Ok(get_info_response()), Ok(mc_resp)]);
         assert!(cmd_verify(&device, true, std::io::sink()).is_err());
     }
+
+    /// Runs `cmd_verify` on a signed response and returns (result, stdout).
+    fn verify_output(json: bool, tamper_sig: bool) -> (Result<()>, String) {
+        let hash = verify_client_data_hash();
+        let (cert_der, auth_data, mut sig) = make_signed_attestation(&hash);
+        if tamper_sig {
+            *sig.last_mut().unwrap() ^= 0x01;
+        }
+        let mc_resp = build_make_credential_response(Some(&auth_data), Some(-7), Some(&sig), Some(&cert_der));
+        let device = MockDevice::new(vec![Ok(get_info_response()), Ok(mc_resp)]);
+        let mut out = Vec::new();
+        let r = cmd_verify(&device, json, &mut out);
+        (r, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn cmd_verify_text_for_unknown_fingerprint() {
+        let (r, out) = verify_output(false, false);
+        assert!(r.is_err());
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 3, "{out}");
+        assert!(lines[0].starts_with("Attestation certificate SHA-256: "));
+        assert!(lines[1].starts_with("Attestation certificate SPKI:    "));
+        assert_eq!(
+            lines[2],
+            "FAILED: Could not verify device authenticity. Certificate fingerprint not recognised."
+        );
+    }
+
+    #[test]
+    fn cmd_verify_text_for_invalid_signature() {
+        let (r, out) = verify_output(false, true);
+        assert!(r.is_err());
+        assert!(
+            out.lines()
+                .nth(2)
+                .unwrap()
+                .starts_with("FAILED: Attestation signature is invalid.")
+        );
+        assert_eq!(out.lines().count(), 3, "{out}");
+    }
+
+    #[test]
+    fn cmd_verify_json_fields() {
+        let (r, out) = verify_output(true, false);
+        assert!(r.is_err());
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["device_type"], "unknown");
+        assert_eq!(v["signature_valid"], true);
+        assert_eq!(v["cert_expired"], false);
+        assert!(v["fingerprint"].is_string() && v["spki_fingerprint"].is_string());
+        assert!(v.get("device_name").is_none_or(serde_json::Value::is_null));
+
+        let (_, out) = verify_output(true, true);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["device_type"], "invalid");
+        assert_eq!(v["signature_valid"], false);
+    }
 }
