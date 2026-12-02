@@ -142,6 +142,11 @@ fn read_make_credential(response: &[u8], want_key: bool) -> Result<MakeCredentia
 }
 
 /// Print the credential id (or the JSON), then write the public key file.
+///
+/// The credential already exists on the key, so a failed print (for example a
+/// closed stdout) must not skip the file: the file is still written, and the
+/// print error is returned after it. If the file write also fails, its error
+/// (with the PEM) is returned.
 fn finish_make_credential(
     response: &[u8],
     json: bool,
@@ -150,11 +155,11 @@ fn finish_make_credential(
 ) -> Result<()> {
     let output = read_make_credential(response, json || public_key_out.is_some())?;
 
-    if json {
-        write_json(&mut out, &output)?;
+    let printed = if json {
+        write_json(&mut out, &output)
     } else {
-        outln!(out, "{}", output.credential_id);
-    }
+        writeln!(out, "{}", output.credential_id).map_err(SoloError::Stdout)
+    };
 
     if let (Some(path), Some(pem)) = (public_key_out, output.public_key_pem) {
         std::fs::write(path, &pem).map_err(|e| {
@@ -168,7 +173,7 @@ fn finish_make_credential(
         })?;
     }
 
-    Ok(())
+    printed
 }
 
 /// Decrypt the hmac-secret extension output returned by the authenticator.
@@ -694,6 +699,51 @@ mod tests {
 
         assert!(matches!(err, SoloError::IoError(_)), "unexpected error: {err}");
         assert_eq!(String::from_utf8(out).unwrap(), "abcd\n");
+    }
+
+    struct FailingWriter;
+    impl Write for FailingWriter {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    /// A closed stdout must not skip the public key file (#279).
+    #[test]
+    fn test_finish_make_credential_writes_file_when_print_fails() {
+        use p256::pkcs8::DecodePublicKey;
+        let pub_key = p256::SecretKey::from_slice(&[0x42; 32]).unwrap().public_key();
+        let response = make_credential_response(&cose_bytes(&pub_key));
+        let dir = tempfile::tempdir().unwrap();
+
+        for json in [false, true] {
+            let path = dir.path().join(format!("pub{json}.pem"));
+            let err = finish_make_credential(&response, json, Some(&path), FailingWriter).unwrap_err();
+            assert!(matches!(err, SoloError::Stdout(_)), "unexpected error: {err}");
+            let pem = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(p256::PublicKey::from_public_key_pem(&pem).unwrap(), pub_key);
+        }
+    }
+
+    /// When the print and the file write both fail, the file error is returned,
+    /// because it holds the PEM text.
+    #[test]
+    fn test_finish_make_credential_both_fail_returns_file_error_with_pem() {
+        use p256::pkcs8::DecodePublicKey;
+        let pub_key = p256::SecretKey::from_slice(&[0x42; 32]).unwrap().public_key();
+        let response = make_credential_response(&cose_bytes(&pub_key));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing-dir").join("pub.pem");
+
+        let err = finish_make_credential(&response, false, Some(&path), FailingWriter).unwrap_err();
+
+        assert!(matches!(err, SoloError::IoError(_)), "unexpected error: {err}");
+        let text = err.to_string();
+        let (_, pem) = text.split_once("or it is lost:\n").unwrap();
+        assert_eq!(p256::PublicKey::from_public_key_pem(pem).unwrap(), pub_key);
     }
 
     #[test]
