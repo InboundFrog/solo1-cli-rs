@@ -65,12 +65,12 @@ pub fn cmd_genkey(output: Option<&Path>, json: bool) -> Result<()> {
 
     if let Some(out_path) = output {
         write_private_key(out_path, &priv_pem)?;
-        eprintln!("Private key written to {}", out_path.display());
+        crate::errln!("Private key written to {}", out_path.display());
     } else {
         out!("{}", priv_pem.as_str());
     }
 
-    eprintln!("Public key:\n{pub_pem}");
+    crate::errln!("Public key:\n{pub_pem}");
     Ok(())
 }
 
@@ -197,12 +197,12 @@ pub fn cmd_sign(key_path: &Path, firmware_hex: &Path) -> Result<()> {
 
     // v1 bootloaders (<=2.5.3): app_end_page=19
     let bytes_v1 = firmware_bytes_to_sign_for_version(firmware_hex, 19)?;
-    eprintln!("im_size (v1): {}", bytes_v1.len());
+    crate::errln!("im_size (v1): {}", bytes_v1.len());
     let sig_v1 = sign_firmware(&signing_key, &bytes_v1)?;
 
     // v2 bootloaders (>2.5.3): app_end_page=20
     let bytes_v2 = firmware_bytes_to_sign_for_version(firmware_hex, 20)?;
-    eprintln!("im_size (v2): {}", bytes_v2.len());
+    crate::errln!("im_size (v2): {}", bytes_v2.len());
     let sig_v2 = sign_firmware(&signing_key, &bytes_v2)?;
 
     let fw_json = create_firmware_json_versioned(firmware_hex, &sig_v1, &sig_v2)?;

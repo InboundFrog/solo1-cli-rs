@@ -2,6 +2,7 @@ use clap::Parser;
 use solo_cli::cli::{AuxCommands, Cli, Commands, CredentialCommands, KeyCommands, ProgramCommands, RngCommands};
 use solo_cli::commands::{key, program, program_aux, top};
 use solo_cli::device::{Key, Model};
+use solo_cli::errln;
 use solo_cli::error;
 use solo_cli::outln;
 use solo_cli::output;
@@ -14,7 +15,7 @@ fn main() {
     // After the logger is set up, so that this warning is not dropped.
     if let Err(e) = ctrlc::set_handler(|| {
         key::tty::restore_tty();
-        eprintln!("\nInterrupted.");
+        errln!("\nInterrupted.");
         std::process::exit(130);
     }) {
         log::warn!("failed to set Ctrl-C handler: {e}");
@@ -40,7 +41,7 @@ fn finish(result: error::Result<()>) -> i32 {
         Ok(()) => 0,
         Err(error::SoloError::Stdout(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => EXIT_STDOUT_CLOSED,
         Err(e) => {
-            eprintln!("Error: {e}");
+            errln!("Error: {e}");
             1
         }
     }

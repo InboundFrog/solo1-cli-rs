@@ -43,7 +43,7 @@ impl Log for StderrLogger {
             Level::Info => "info",
             Level::Debug | Level::Trace => "verbose",
         };
-        eprintln!("[{label}] {}", record.args());
+        crate::errln!("[{label}] {}", record.args());
     }
 
     fn flush(&self) {}

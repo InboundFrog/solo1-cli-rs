@@ -26,6 +26,18 @@ macro_rules! out {
     }};
 }
 
+/// Like `eprintln!`, but a write error is ignored instead of panicking.
+///
+/// Stderr is the last place to report anything, so there is nowhere to send
+/// the error. It returns no `Result`, so it works in any function.
+#[macro_export]
+macro_rules! errln {
+    ($($arg:tt)*) => {{
+        use ::std::io::Write as _;
+        let _ = writeln!(::std::io::stderr().lock(), $($arg)*);
+    }};
+}
+
 pub mod cli;
 pub mod commands;
 pub mod device;

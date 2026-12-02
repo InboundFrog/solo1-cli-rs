@@ -72,7 +72,7 @@ pub fn cmd_make_credential(
     );
 
     if !prompt.is_empty() {
-        eprintln!("{prompt}");
+        crate::errln!("{prompt}");
     }
 
     // CTAP2 makeCredential (0x01)
@@ -286,7 +286,7 @@ pub fn cmd_challenge_response(
         (0x04, Value::Map(vec![(cbor_text("hmac-secret"), hmac_secret_ext)])),
     ]);
 
-    eprintln!("Touch your authenticator to generate a response...");
+    crate::errln!("Touch your authenticator to generate a response...");
 
     // CTAP2 getAssertion (0x02)
     let ga_response = solo_ctap2::ctap2_call(hid, 0x02, &get_assertion_cbor)?;
