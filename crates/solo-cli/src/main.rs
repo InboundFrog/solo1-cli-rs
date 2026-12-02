@@ -102,7 +102,7 @@ fn run(cli: Cli) -> error::Result<()> {
         }
 
         Commands::Ls { json } => {
-            top::cmd_ls(json)?;
+            top::cmd_ls(json, std::io::stdout())?;
         }
 
         Commands::Key(key_args) => {

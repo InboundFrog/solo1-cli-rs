@@ -436,13 +436,20 @@ pub fn cmd_mergehex(
 /// # Errors
 /// Returns an error if enumerating HID devices fails or JSON serialization
 /// fails.
-pub fn cmd_ls(json: bool) -> Result<()> {
-    use crate::output::{DeviceInfo, ListOutput, print_json};
+pub fn cmd_ls(json: bool, out: impl Write) -> Result<()> {
+    write_device_list(&crate::device::list()?, json, out)
+}
 
-    let devices = crate::device::list()?;
+/// Write the list of devices to `out`, as text or as JSON.
+fn write_device_list(
+    devices: &[(crate::device::Model, solo_ctaphid::HidDeviceInfo)],
+    json: bool,
+    mut out: impl Write,
+) -> Result<()> {
+    use crate::output::{DeviceInfo, ListOutput};
 
     if json {
-        let out = ListOutput {
+        let list = ListOutput {
             devices: devices
                 .iter()
                 .map(|(model, d)| DeviceInfo {
@@ -454,15 +461,16 @@ pub fn cmd_ls(json: bool) -> Result<()> {
                 })
                 .collect(),
         };
-        return print_json(&out);
+        return write_json(&mut out, &list);
     }
 
     if devices.is_empty() {
-        outln!("No Solo devices found.");
+        outln!(out, "No Solo devices found.");
     } else {
-        outln!("Found {} Solo device(s):", devices.len());
-        for (model, dev) in &devices {
+        outln!(out, "Found {} Solo device(s):", devices.len());
+        for (model, dev) in devices {
             outln!(
+                out,
                 "  Model: {}  Path: {}  Serial: {}  Product: {}",
                 model,
                 dev.path,
@@ -1221,7 +1229,7 @@ mod tests {
         clippy::as_conversions,
         clippy::cast_possible_truncation
     )]
-    use super::{parent_dir, write_private_key};
+    use super::{parent_dir, write_device_list, write_private_key};
     use std::os::unix::fs::PermissionsExt;
 
     const KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----\n";
@@ -1549,5 +1557,56 @@ mod tests {
             matches!(err, crate::error::SoloError::IoError(ref e) if e.kind() == std::io::ErrorKind::NotFound),
             "{err:?}"
         );
+    }
+
+    fn device(path: &str, serial: Option<&str>) -> (crate::device::Model, solo_ctaphid::HidDeviceInfo) {
+        (
+            crate::device::Model::Solo1,
+            solo_ctaphid::HidDeviceInfo {
+                path: path.into(),
+                vendor_id: 0x0483,
+                product_id: 0xa2ca,
+                serial: serial.map(Into::into),
+                product: Some("Solo".into()),
+                manufacturer: None,
+            },
+        )
+    }
+
+    fn device_list(devices: &[(crate::device::Model, solo_ctaphid::HidDeviceInfo)], json: bool) -> String {
+        let mut out = Vec::new();
+        write_device_list(devices, json, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn ls_text() {
+        assert_eq!(device_list(&[], false), "No Solo devices found.\n");
+        let devices = [device("/dev/hid1", Some("ABC")), device("/dev/hid2", None)];
+        let model = devices[0].0;
+        assert_eq!(
+            device_list(&devices, false),
+            format!(
+                "Found 2 Solo device(s):\n  Model: {model}  Path: /dev/hid1  Serial: ABC  Product: Solo\n  Model: {model}  Path: /dev/hid2  Serial: (none)  Product: Solo\n"
+            )
+        );
+    }
+
+    #[test]
+    fn ls_json() {
+        let out = device_list(&[], true);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap(),
+            serde_json::json!({ "devices": [] })
+        );
+        let v: serde_json::Value =
+            serde_json::from_str(&device_list(&[device("/dev/hid1", Some("ABC"))], true)).unwrap();
+        let d = &v["devices"][0];
+        assert_eq!(d["model"], crate::device::Model::Solo1.name());
+        assert_eq!(
+            (d["path"].as_str(), d["serial"].as_str()),
+            (Some("/dev/hid1"), Some("ABC"))
+        );
+        assert_eq!(d["product"], "Solo");
     }
 }
