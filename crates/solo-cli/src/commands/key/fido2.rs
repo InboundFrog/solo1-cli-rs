@@ -8,6 +8,7 @@ use solo_ctap2::{aes256_cbc_decrypt, aes256_cbc_encrypt, ecdh_shared_secret, par
 use solo_ctaphid::HidDevice;
 use std::io::Write;
 use std::path::Path;
+use zeroize::Zeroizing;
 
 /// Create a FIDO2 credential with hmac-secret extension.
 ///
@@ -175,7 +176,7 @@ fn finish_make_credential(
 /// The authenticator encrypts the HMAC output with AES-256-CBC using the
 /// shared secret and a zero IV. `encrypted` must be 32 or 64 bytes (one or
 /// two HMAC-SHA-256 outputs). Returns the decrypted bytes.
-fn decrypt_hmac_secret(shared_secret: &[u8; 32], encrypted: &[u8]) -> Result<Vec<u8>> {
+fn decrypt_hmac_secret(shared_secret: &[u8; 32], encrypted: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     if encrypted.len() != 32 && encrypted.len() != 64 {
         return Err(SoloError::MalformedResponse(format!(
             "hmac-secret encrypted output has unexpected length: {}",
@@ -201,8 +202,8 @@ fn decrypt_hmac_secret(shared_secret: &[u8; 32], encrypted: &[u8]) -> Result<Vec
 fn prepare_hmac_secret_input(
     dev_pub_key: &p256::PublicKey,
     challenge: &str,
-) -> Result<(ciborium::value::Value, [u8; 32])> {
-    let platform_scalar = p256::NonZeroScalar::generate_from_rng(&mut rand::rng());
+) -> Result<(ciborium::value::Value, Zeroizing<[u8; 32]>)> {
+    let platform_scalar = Zeroizing::new(p256::NonZeroScalar::generate_from_rng(&mut rand::rng()));
     prepare_hmac_secret_input_with_scalar(dev_pub_key, challenge, &platform_scalar)
 }
 
@@ -212,7 +213,7 @@ fn prepare_hmac_secret_input_with_scalar(
     dev_pub_key: &p256::PublicKey,
     challenge: &str,
     platform_scalar: &p256::NonZeroScalar,
-) -> Result<(ciborium::value::Value, [u8; 32])> {
+) -> Result<(ciborium::value::Value, Zeroizing<[u8; 32]>)> {
     let salt: [u8; 32] = Sha256::digest(challenge.as_bytes()).into();
 
     let (shared_secret, ephemeral_cose_key) = ecdh_shared_secret(dev_pub_key, platform_scalar)?;
@@ -221,7 +222,7 @@ fn prepare_hmac_secret_input_with_scalar(
     let salt_enc = aes256_cbc_encrypt(&shared_secret, &salt)?;
 
     // saltAuth = HMAC-SHA-256(shared_secret, saltEnc)[0..16]
-    let salt_auth = solo_ctap2::pin_uv_auth(&shared_secret, &salt_enc)?;
+    let salt_auth = solo_ctap2::pin_uv_auth(shared_secret.as_slice(), &salt_enc)?;
 
     // hmac-secret extension input: {1: keyAgreement, 2: saltEnc, 3: saltAuth}
     let hmac_secret_ext = int_map([
@@ -417,7 +418,7 @@ mod tests {
         let dev_shared: [u8; 32] = Sha256::digest(dev_shared_point.raw_secret_bytes()).into();
 
         assert_eq!(
-            platform_shared, dev_shared,
+            *platform_shared, dev_shared,
             "Platform and device must derive the same shared secret"
         );
     }
@@ -557,7 +558,7 @@ mod tests {
         let device_shared: [u8; 32] = Sha256::digest(dev_shared_point.raw_secret_bytes()).into();
 
         assert_eq!(
-            platform_shared, device_shared,
+            *platform_shared, device_shared,
             "Shared secret from prepare_hmac_secret_input must match device-side computation"
         );
     }

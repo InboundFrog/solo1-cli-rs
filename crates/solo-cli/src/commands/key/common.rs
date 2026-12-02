@@ -36,7 +36,7 @@ pub fn prompt_pin() -> Result<Zeroizing<String>> {
 /// # Errors
 /// Returns an error if [`prompt_pin`] fails, or propagates errors from the
 /// getPINToken flow.
-pub fn prompt_and_get_pin_token(hid: &impl HidDevice) -> Result<Vec<u8>> {
+pub fn prompt_and_get_pin_token(hid: &impl HidDevice) -> Result<Zeroizing<Vec<u8>>> {
     Ok(solo_ctap2::get_pin_token(hid, &prompt_pin()?)?)
 }
 
