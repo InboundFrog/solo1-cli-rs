@@ -217,7 +217,7 @@ mod tests {
         use p256::pkcs8::DecodePrivateKey;
         use rcgen::KeyPair;
 
-        let key_pair = KeyPair::generate().expect("key gen failed");
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key gen failed");
         let cert = params.self_signed(&key_pair).expect("self_signed failed");
         let signing_key = SigningKey::from_pkcs8_pem(&key_pair.serialize_pem()).expect("key load failed");
 

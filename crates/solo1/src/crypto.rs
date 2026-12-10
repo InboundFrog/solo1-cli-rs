@@ -473,7 +473,7 @@ mod tests {
     fn make_test_cert_with_key(not_before: time::OffsetDateTime, not_after: time::OffsetDateTime) -> (Vec<u8>, String) {
         use rcgen::{CertificateParams, KeyPair};
 
-        let key_pair = KeyPair::generate().expect("key gen failed");
+        let key_pair = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key gen failed");
         let key_pem = key_pair.serialize_pem();
         let mut params = CertificateParams::default();
         params.not_before = not_before;
