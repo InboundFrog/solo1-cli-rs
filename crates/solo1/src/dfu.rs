@@ -353,9 +353,9 @@ impl<T: Transport> Dfu<T> {
     fn get_status(&self) -> Result<DfuStatus> {
         let mut buf = [0u8; 6];
         let mut retries = DFU_STATUS_RETRIES;
-        loop {
+        let n = loop {
             match self.io.control_in(DFU_GETSTATUS, 0, &mut buf) {
-                Ok(_) => break,
+                Ok(n) => break n,
                 Err(Error::Usb(rusb::Error::Pipe)) if retries > 0 => {
                     retries = retries.saturating_sub(1);
                     std::thread::sleep(DFU_STATUS_RETRY_PAUSE);
@@ -365,8 +365,9 @@ impl<T: Transport> Dfu<T> {
                 }
                 Err(e) => return Err(e),
             }
-        }
-        let status = DfuStatus::parse(&buf)?;
+        };
+        // A short read must not be parsed from the zero-filled tail as "OK, state 0".
+        let status = DfuStatus::parse(buf.get(..n).unwrap_or_default())?;
         log::debug!(
             "DFU_GETSTATUS: status=0x{:02X} state=0x{:02X} poll_ms={}",
             status.status,
@@ -1025,6 +1026,12 @@ mod tests {
             value: 0,
             data: vec![],
         }
+    }
+
+    #[test]
+    fn test_get_status_short_read_is_error() {
+        let fake = Fake::with_ins(vec![Ok(vec![0, 0, 0, 0, DFU_STATE_DOWNLOAD_IDLE])]);
+        assert!(matches!(Dfu::new(fake).get_status(), Err(Error::Protocol(_))));
     }
 
     #[test]

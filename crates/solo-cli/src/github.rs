@@ -81,6 +81,8 @@ fn http_client(request_timeout: Duration) -> Result<reqwest::blocking::Client> {
         .user_agent("solo1-cli-rs")
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(request_timeout)
+        // Asset URLs come from the release JSON; refuse plain http (tests serve on 127.0.0.1).
+        .https_only(!cfg!(test))
         .build()
         .map_err(|e| network_error(&e))
 }
