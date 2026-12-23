@@ -40,7 +40,7 @@ jobs:
           persist-credentials: false
       - name: Install system packages
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libudev-dev libusb-1.0-0-dev pkg-config
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           # Keep this false: the root step below writes root-owned files into
           # target/, and a cache that saves them would break later runs.
