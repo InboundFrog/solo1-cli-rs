@@ -56,6 +56,21 @@ fn send_cred_mgmt_next(hid: &impl HidDevice, subcommand: u8) -> Result<Vec<u8>> 
     ctap2_call(hid, 0x0A, &cm_cbor) // authenticatorCredentialManagement
 }
 
+/// Most RPs or credentials a key may report. Real keys hold far fewer; the cap stops a faulty
+/// or hostile key from keeping `credential ls`/`rm` sending `GetNext` requests almost forever.
+const MAX_DEVICE_COUNT: u64 = 1000;
+
+/// Read a device-reported count (totalRPs / totalCredentials) at `key`. Missing means 1.
+fn device_count(pairs: &[(Value, Value)], key: i64, what: &str) -> Result<usize> {
+    let n = find_uint(pairs, key).unwrap_or(1);
+    if n > MAX_DEVICE_COUNT {
+        return Err(Error::MalformedResponse(format!(
+            "{what} is {n}, more than {MAX_DEVICE_COUNT}"
+        )));
+    }
+    usize::try_from(n).map_err(|_| Error::MalformedResponse(format!("{what} {n} does not fit usize")))
+}
+
 /// Send enumerateRPsBegin (subcommand 0x02), then enumerateRPsGetNextRP
 /// (subcommand 0x03) for each remaining RP.
 ///
@@ -74,9 +89,7 @@ pub fn enumerate_rps(hid: &impl HidDevice, pin_token: &[u8]) -> Result<Vec<Rp>> 
     }
 
     // totalRPs (key 0x05). It can be missing when the device has only one RP.
-    let total_rps: usize = find_uint(&rp_begin_pairs, 0x05)
-        .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or(1);
+    let total_rps = device_count(&rp_begin_pairs, 0x05, "totalRPs")?;
 
     let mut rp_responses: Vec<Vec<(Value, Value)>> = vec![rp_begin_pairs];
     for _ in 1..total_rps {
@@ -147,9 +160,7 @@ pub fn enumerate_credentials_for_rp(
         return Ok(vec![]);
     }
 
-    let total_creds: usize = find_uint(&rk_begin_pairs, 0x09)
-        .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or(1);
+    let total_creds = device_count(&rk_begin_pairs, 0x09, "totalCredentials")?;
 
     let mut cred_responses = vec![rk_begin_pairs];
     for _ in 1..total_creds {
@@ -475,6 +486,16 @@ mod tests {
         let reqs = dev.requests.borrow();
         assert_eq!(reqs.len(), 2);
         assert_eq!(reqs[1], request(vec![(0x01, Value::Integer(3.into()))]));
+    }
+
+    /// A device count above the cap is rejected before any `GetNext` request is sent.
+    #[test]
+    fn enumerate_rps_rejects_huge_total() {
+        let token: [u8; 32] = rand::random();
+        let dev = MockDevice::new(vec![Ok(rp_answer("a.example", Some(u64::MAX)))]);
+        let r = enumerate_rps(&dev, &token);
+        assert!(matches!(r, Err(Error::MalformedResponse(_))), "{r:?}");
+        assert_eq!(dev.requests.borrow().len(), 1);
     }
 
     /// enumerateCredentialsBegin: subCommand 4, params {1: rpIdHash}, auth over `[0x04] || params`;
