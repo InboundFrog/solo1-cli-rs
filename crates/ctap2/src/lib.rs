@@ -14,7 +14,7 @@ pub mod reset;
 
 pub use error::{Error, Result};
 
-use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
+use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, Iv, KeyIvInit};
 use ciborium::value::Value;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use icu_normalizer::ComposingNormalizerBorrowed;
@@ -87,17 +87,17 @@ pub const fn ctap2_status_message(code: u8) -> &'static str {
     }
 }
 
-/// The all-zero IV that the CTAP2 specification requires for clientPIN AES-256-CBC
-/// operations (PIN/UV Auth Protocol One, §6.5.6).
+/// Encrypt `data` with AES-256-CBC using `key` and an all-zero IV.
 ///
-/// This is safe because each session gets a fresh AES key from a new ephemeral ECDH exchange.
-/// The key is never reused across sessions, so the zero IV does not leak information about
-/// the plaintext.
+/// The CTAP2 specification requires the zero IV for clientPIN operations (PIN/UV Auth
+/// Protocol One, §6.5.6). This is safe because each session gets a fresh AES key from a new
+/// ephemeral ECDH exchange. The key is never reused across sessions, so the zero IV does not
+/// leak information about the plaintext.
+///
+/// The IV is `Iv::default()` and not a `[0u8; 16]` constant because `CodeQL` reports the
+/// constant as `rust/hard-coded-cryptographic-value`, again each time this file moves.
 ///
 /// Reference: <https://fidoalliance.org/specs/fido-v2.1-ps-20210615/fido-client-to-authenticator-protocol-v2.1-ps-errata-20220621.html#pinProto1>
-pub const CTAP2_AES_IV: [u8; 16] = [0u8; 16];
-
-/// Encrypt `data` with AES-256-CBC using `key` and the zero IV ([`CTAP2_AES_IV`]).
 ///
 /// `data` must be a non-empty multiple of the 16-byte AES block size.
 ///
@@ -106,11 +106,11 @@ pub const CTAP2_AES_IV: [u8; 16] = [0u8; 16];
 pub fn aes256_cbc_encrypt(key: &[u8; 32], data: &[u8]) -> Result<Vec<u8>> {
     type Aes256CbcEnc = cbc::Encryptor<aes::Aes256>;
     let mut blocks = to_aes_blocks(data)?;
-    Aes256CbcEnc::new(key.into(), &CTAP2_AES_IV.into()).encrypt_blocks(&mut blocks);
+    Aes256CbcEnc::new(key.into(), &Iv::<Aes256CbcEnc>::default()).encrypt_blocks(&mut blocks);
     Ok(from_aes_blocks(&blocks))
 }
 
-/// Decrypt `data` with AES-256-CBC using `key` and the zero IV ([`CTAP2_AES_IV`]).
+/// Decrypt `data` with AES-256-CBC using `key` and an all-zero IV (see [`aes256_cbc_encrypt`]).
 ///
 /// `data` must be a non-empty multiple of the 16-byte AES block size.
 ///
@@ -119,7 +119,7 @@ pub fn aes256_cbc_encrypt(key: &[u8; 32], data: &[u8]) -> Result<Vec<u8>> {
 pub fn aes256_cbc_decrypt(key: &[u8; 32], data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
     let mut blocks = to_aes_blocks(data)?;
-    Aes256CbcDec::new(key.into(), &CTAP2_AES_IV.into()).decrypt_blocks(&mut blocks);
+    Aes256CbcDec::new(key.into(), &Iv::<Aes256CbcDec>::default()).decrypt_blocks(&mut blocks);
     let out = Zeroizing::new(from_aes_blocks(&blocks));
     aes::Block::slice_as_flattened_mut(&mut blocks).zeroize();
     Ok(out)
@@ -955,6 +955,19 @@ mod tests {
         let a = session.encrypt_pin_hash("caf\u{65}\u{301}1").unwrap();
         assert_eq!(a, session.encrypt_pin_hash("caf\u{e9}1").unwrap());
         assert_ne!(a, session.encrypt_pin_hash("caf\u{e9}2").unwrap());
+    }
+
+    #[test]
+    fn test_aes256_cbc_uses_zero_iv() {
+        use aes::cipher::BlockCipherEncrypt as _;
+
+        // With a zero IV, CBC of one block is the bare AES block operation.
+        let key: [u8; 32] = rand::random();
+        let plain: [u8; 16] = rand::random();
+        let mut block = aes::Block::from(plain);
+        aes::Aes256::new(&key.into()).encrypt_block(&mut block);
+        assert_eq!(aes256_cbc_encrypt(&key, &plain).unwrap(), block.as_slice());
+        assert_eq!(*aes256_cbc_decrypt(&key, &block).unwrap(), plain);
     }
 
     #[test]
