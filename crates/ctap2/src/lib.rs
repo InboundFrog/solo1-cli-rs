@@ -958,6 +958,19 @@ mod tests {
     }
 
     #[test]
+    fn test_aes256_cbc_uses_zero_iv() {
+        use aes::cipher::BlockCipherEncrypt as _;
+
+        // With a zero IV, CBC of one block is the bare AES block operation.
+        let key: [u8; 32] = rand::random();
+        let plain: [u8; 16] = rand::random();
+        let mut block = aes::Block::from(plain);
+        aes::Aes256::new(&key.into()).encrypt_block(&mut block);
+        assert_eq!(aes256_cbc_encrypt(&key, &plain).unwrap(), block.as_slice());
+        assert_eq!(*aes256_cbc_decrypt(&key, &block).unwrap(), plain);
+    }
+
+    #[test]
     fn test_ascii_pin_bytes_unchanged() {
         let pub_key = p256::SecretKey::generate_from_rng(&mut rand::rng()).public_key();
         let session = ClientPinSession::new(&pub_key).unwrap();
